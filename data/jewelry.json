@@ -1,0 +1,162 @@
+{
+  "categories": [
+    {
+      "id": "zarrin-ring",
+      "slug": "zarrin-ring",
+      "name": "انگشتر",
+      "image": "/media/zarrin-ring.webp",
+      "description": "انگشتر طلا"
+    },
+    {
+      "id": "zarrin-necklace",
+      "slug": "zarrin-necklace",
+      "name": "گردنبند",
+      "image": "/media/zarrin-necklace.webp",
+      "description": "گردنبند طلا"
+    },
+    {
+      "id": "zarrin-bracelet",
+      "slug": "zarrin-bracelet",
+      "name": "دستبند",
+      "image": "/media/zarrin-bracelet.webp",
+      "description": "دستبند طلا"
+    },
+    {
+      "id": "zarrin-earrings",
+      "slug": "zarrin-earrings",
+      "name": "گوشواره",
+      "image": "/media/zarrin-earrings.webp",
+      "description": "گوشواره طلا"
+    },
+    {
+      "id": "zarrin-bangle",
+      "slug": "zarrin-bangle",
+      "name": "النگو",
+      "image": "/media/zarrin-bangle.webp",
+      "description": "النگو طلا"
+    },
+    {
+      "id": "zarrin-pendant",
+      "slug": "zarrin-pendant",
+      "name": "آویز",
+      "image": "/media/zarrin-pendant.webp",
+      "description": "آویز طلا"
+    }
+  ],
+  "products": [
+    {
+      "id": "zarrin-demo-ring",
+      "slug": "ring",
+      "name": "انگشتر گره",
+      "sku": "ZR-DEMO-01",
+      "category_id": "zarrin-ring",
+      "price": 34000000,
+      "compare_price": 0,
+      "weight_mg": 2420,
+      "karat": 18,
+      "stock": 6,
+      "size": "سایز ۵۴",
+      "description": "دو نوار صیقلی که در جلوی انگشتر در هم می‌پیچند.",
+      "images": [
+        "/media/zarrin-ring.webp"
+      ],
+      "featured": true
+    },
+    {
+      "id": "zarrin-demo-necklace",
+      "slug": "necklace",
+      "name": "گردنبند هلال",
+      "sku": "ZR-DEMO-02",
+      "category_id": "zarrin-necklace",
+      "price": 45000000,
+      "compare_price": 48500000,
+      "weight_mg": 3180,
+      "karat": 18,
+      "stock": 5,
+      "size": "طول زنجیر ۴۵ سانتی‌متر",
+      "description": "زنجیر ظریف طلا با آویز کوچک هلال.",
+      "images": [
+        "/media/zarrin-necklace.webp"
+      ],
+      "featured": true
+    },
+    {
+      "id": "zarrin-demo-bracelet",
+      "slug": "bracelet",
+      "name": "دستبند آفتاب",
+      "sku": "ZR-DEMO-03",
+      "category_id": "zarrin-bracelet",
+      "price": 27300000,
+      "compare_price": 0,
+      "weight_mg": 1940,
+      "karat": 18,
+      "stock": 7,
+      "size": "طول ۱۷ سانتی‌متر",
+      "description": "زنجیر ظریف با پلاک گرد و سطح براق.",
+      "images": [
+        "/media/zarrin-bracelet.webp"
+      ],
+      "featured": true
+    },
+    {
+      "id": "zarrin-demo-earrings",
+      "slug": "earrings",
+      "name": "گوشواره حلقهٔ بیضی",
+      "sku": "ZR-DEMO-04",
+      "category_id": "zarrin-earrings",
+      "price": 31000000,
+      "compare_price": 34500000,
+      "weight_mg": 2170,
+      "karat": 18,
+      "stock": 4,
+      "size": "قطر خارجی ۱۶ میلی‌متر",
+      "description": "یک جفت گوشوارهٔ حلقه‌ای بیضی با قفل لولایی.",
+      "images": [
+        "/media/zarrin-earrings.webp"
+      ],
+      "featured": true
+    },
+    {
+      "id": "zarrin-demo-bangle",
+      "slug": "bangle",
+      "name": "النگو چکشی",
+      "sku": "ZR-DEMO-05",
+      "category_id": "zarrin-bangle",
+      "price": 73500000,
+      "compare_price": 0,
+      "weight_mg": 5200,
+      "karat": 18,
+      "stock": 3,
+      "size": "قطر داخلی ۵۹ میلی‌متر",
+      "description": "النگوی گرد با سطح چکشی و لبه‌های صیقلی.",
+      "images": [
+        "/media/zarrin-bangle.webp"
+      ],
+      "featured": false
+    },
+    {
+      "id": "zarrin-demo-pendant",
+      "slug": "pendant",
+      "name": "آویز ترنج",
+      "sku": "ZR-DEMO-06",
+      "category_id": "zarrin-pendant",
+      "price": 34800000,
+      "compare_price": 0,
+      "weight_mg": 2390,
+      "karat": 18,
+      "stock": 2,
+      "size": "ارتفاع ۲۶ میلی‌متر",
+      "description": "آویز بیضی با نقش گل حک‌شده و حلقهٔ اتصال.",
+      "images": [
+        "/media/zarrin-pendant.webp"
+      ],
+      "featured": false
+    }
+  ],
+  "image_source": "Built-in ImageGen",
+  "image_prompts": {
+    "zarrin-hero.webp": "Use case: product-mockup. A wide 3:2 luxury Persian gold jewelry web hero image, full bleed with no writing. Macro studio editorial realistic product photography. One sculptural polished yellow gold ring and a fine draped gold chain with a subtle round pendant arranged with generous negative space on large matte ivory travertine blocks. Amber sunlight from the upper right, elegant shadows, tonal sand beige and white, art directed, premium fine jewelry campaign. Objects centered slightly right with breathing room, rich metallic highlights. No people, text, watermark, seams or collage.",
+    "product_contact_sheet": "Use case: product-mockup. Create a precisely aligned 3-column by 2-row e-commerce jewelry product contact sheet. Each of the six equal cells is a self-contained photograph with entire object centered in its own cell, ample margins and consistent warm ivory studio background throughout. Exact order left to right top then bottom: single polished gold twist ring, draped fine yellow gold necklace with tiny moon pendant, slim gold bracelet with a round charm, single symmetrical pair of small oval yellow gold hoop earrings, single polished hammered gold bangle, single engraved oval yellow gold pendant. Carefully realistic shadow and fine material. Use a single picture in each cell, no grid borders, text, watermark or letters. Professional catalog packshots in neutral beige and soft pastel cream.",
+    "zarrin-velvet.webp": "Use case: ads-marketing. Photorealistic high-end editorial still life for a modern Persian fine jewelry boutique, for a wide landing page banner 3:2. A beautiful sculptural flowing gold ring and an elegant fine gold chain with one small oval embossed pendant are displayed over folds of sumptuous, very dark espresso and burgundy velvet on the LEFT side of the picture, in warm late-afternoon studio light. The left half has the crisp focus on gold, broad soft highlights, quietly luxurious natural material, shallow depth of field. The RIGHT 43 percent of the image is uninterrupted dark chocolate velvet in very soft shadow, low contrast, clear negative space for web heading text such that the scene at left is still recognizable on a portrait crop. Restrained old-world atelier styling, subtle warm directional lighting with no specular clipping, realistic metal and chain detail, deep raisin, charcoal brown and warm amber palette. No typography, no hands, no props besides velvet cloth, no logos or watermarks."
+  }
+}

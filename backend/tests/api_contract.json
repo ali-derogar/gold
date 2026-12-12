@@ -1,0 +1,1353 @@
+{
+  "GET /api/me/tickets": {
+    "status": "200",
+    "operationId": "customer_tickets_api_me_tickets_get",
+    "parameters": []
+  },
+  "POST /api/me/tickets": {
+    "status": "201",
+    "operationId": "create_ticket_api_me_tickets_post",
+    "parameters": []
+  },
+  "GET /api/me/tickets/{ticket_id}": {
+    "status": "200",
+    "operationId": "customer_ticket_api_me_tickets__ticket_id__get",
+    "parameters": [
+      [
+        "ticket_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/me/tickets/{ticket_id}/messages": {
+    "status": "200",
+    "operationId": "customer_reply_api_me_tickets__ticket_id__messages_post",
+    "parameters": [
+      [
+        "ticket_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/tickets": {
+    "status": "200",
+    "operationId": "admin_tickets_api_admin_tickets_get",
+    "parameters": [
+      [
+        "status",
+        "query",
+        false
+      ],
+      [
+        "kind",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/admin/tickets/{ticket_id}": {
+    "status": "200",
+    "operationId": "admin_ticket_api_admin_tickets__ticket_id__get",
+    "parameters": [
+      [
+        "ticket_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "PATCH /api/admin/tickets/{ticket_id}": {
+    "status": "200",
+    "operationId": "change_status_api_admin_tickets__ticket_id__patch",
+    "parameters": [
+      [
+        "ticket_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/admin/tickets/{ticket_id}/messages": {
+    "status": "200",
+    "operationId": "admin_reply_api_admin_tickets__ticket_id__messages_post",
+    "parameters": [
+      [
+        "ticket_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/products/{product_id}/reviews": {
+    "status": "200",
+    "operationId": "reviews_api_products__product_id__reviews_get",
+    "parameters": [
+      [
+        "product_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/me/reviews/{product_id}": {
+    "status": "200",
+    "operationId": "own_review_api_me_reviews__product_id__get",
+    "parameters": [
+      [
+        "product_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "PUT /api/products/{product_id}/review": {
+    "status": "200",
+    "operationId": "save_review_api_products__product_id__review_put",
+    "parameters": [
+      [
+        "product_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/reviews": {
+    "status": "200",
+    "operationId": "admin_reviews_api_admin_reviews_get",
+    "parameters": [
+      [
+        "status",
+        "query",
+        false
+      ],
+      [
+        "product_id",
+        "query",
+        false
+      ],
+      [
+        "rating",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "PATCH /api/admin/reviews/{review_id}": {
+    "status": "200",
+    "operationId": "moderate_review_api_admin_reviews__review_id__patch",
+    "parameters": [
+      [
+        "review_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/about": {
+    "status": "200",
+    "operationId": "public_about_api_about_get",
+    "parameters": []
+  },
+  "GET /api/contact": {
+    "status": "200",
+    "operationId": "public_contact_api_contact_get",
+    "parameters": []
+  },
+  "POST /api/contact": {
+    "status": "201",
+    "operationId": "submit_contact_message_api_contact_post",
+    "parameters": []
+  },
+  "GET /api/admin/about/sections": {
+    "status": "200",
+    "operationId": "admin_about_sections_api_admin_about_sections_get",
+    "parameters": []
+  },
+  "POST /api/admin/about/sections": {
+    "status": "201",
+    "operationId": "create_about_section_api_admin_about_sections_post",
+    "parameters": []
+  },
+  "PUT /api/admin/about/sections/reorder": {
+    "status": "200",
+    "operationId": "reorder_about_sections_api_admin_about_sections_reorder_put",
+    "parameters": []
+  },
+  "PUT /api/admin/about/sections/{section_id}": {
+    "status": "200",
+    "operationId": "update_about_section_api_admin_about_sections__section_id__put",
+    "parameters": [
+      [
+        "section_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "DELETE /api/admin/about/sections/{section_id}": {
+    "status": "200",
+    "operationId": "delete_about_section_api_admin_about_sections__section_id__delete",
+    "parameters": [
+      [
+        "section_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/contact-messages": {
+    "status": "200",
+    "operationId": "admin_contact_messages_api_admin_contact_messages_get",
+    "parameters": [
+      [
+        "status",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/admin/contact-messages/{message_id}": {
+    "status": "200",
+    "operationId": "admin_contact_message_api_admin_contact_messages__message_id__get",
+    "parameters": [
+      [
+        "message_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "PATCH /api/admin/contact-messages/{message_id}": {
+    "status": "200",
+    "operationId": "update_contact_message_api_admin_contact_messages__message_id__patch",
+    "parameters": [
+      [
+        "message_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "DELETE /api/admin/contact-messages/{message_id}": {
+    "status": "200",
+    "operationId": "delete_contact_message_api_admin_contact_messages__message_id__delete",
+    "parameters": [
+      [
+        "message_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/health": {
+    "status": "200",
+    "operationId": "health_api_health_get",
+    "parameters": []
+  },
+  "GET /api/store": {
+    "status": "200",
+    "operationId": "store_api_store_get",
+    "parameters": []
+  },
+  "GET /api/categories": {
+    "status": "200",
+    "operationId": "categories_api_categories_get",
+    "parameters": []
+  },
+  "GET /api/categories/tree": {
+    "status": "200",
+    "operationId": "public_category_tree_api_categories_tree_get",
+    "parameters": []
+  },
+  "GET /api/products": {
+    "status": "200",
+    "operationId": "products_api_products_get",
+    "parameters": [
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "category",
+        "query",
+        false
+      ],
+      [
+        "include_descendants",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "sale",
+        "query",
+        false
+      ],
+      [
+        "featured",
+        "query",
+        false
+      ],
+      [
+        "karat",
+        "query",
+        false
+      ],
+      [
+        "in_stock",
+        "query",
+        false
+      ],
+      [
+        "min_price",
+        "query",
+        false
+      ],
+      [
+        "max_price",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/catalogue/filters": {
+    "status": "200",
+    "operationId": "catalogue_filters_api_catalogue_filters_get",
+    "parameters": []
+  },
+  "GET /api/products/{identifier}": {
+    "status": "200",
+    "operationId": "product_api_products__identifier__get",
+    "parameters": [
+      [
+        "identifier",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/auth/otp": {
+    "status": "200",
+    "operationId": "request_otp_api_auth_otp_post",
+    "parameters": []
+  },
+  "POST /api/auth/verify": {
+    "status": "200",
+    "operationId": "verify_otp_api_auth_verify_post",
+    "parameters": []
+  },
+  "POST /api/auth/register": {
+    "status": "200",
+    "operationId": "register_customer_api_auth_register_post",
+    "parameters": []
+  },
+  "POST /api/auth/admin": {
+    "status": "200",
+    "operationId": "admin_login_api_auth_admin_post",
+    "parameters": []
+  },
+  "POST /api/auth/login": {
+    "status": "200",
+    "operationId": "customer_password_login_api_auth_login_post",
+    "parameters": []
+  },
+  "POST /api/auth/logout": {
+    "status": "200",
+    "operationId": "logout_api_auth_logout_post",
+    "parameters": []
+  },
+  "GET /api/me": {
+    "status": "200",
+    "operationId": "me_api_me_get",
+    "parameters": []
+  },
+  "PATCH /api/me": {
+    "status": "200",
+    "operationId": "profile_api_me_patch",
+    "parameters": []
+  },
+  "PUT /api/me/credentials": {
+    "status": "200",
+    "operationId": "save_credentials_api_me_credentials_put",
+    "parameters": []
+  },
+  "PUT /api/me/password/reset": {
+    "status": "200",
+    "operationId": "reset_customer_password_api_me_password_reset_put",
+    "parameters": []
+  },
+  "POST /api/me/addresses": {
+    "status": "200",
+    "operationId": "save_address_api_me_addresses_post",
+    "parameters": []
+  },
+  "PUT /api/me/addresses/{address_id}": {
+    "status": "200",
+    "operationId": "edit_address_api_me_addresses__address_id__put",
+    "parameters": [
+      [
+        "address_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "DELETE /api/me/addresses/{address_id}": {
+    "status": "200",
+    "operationId": "delete_address_api_me_addresses__address_id__delete",
+    "parameters": [
+      [
+        "address_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "PUT /api/me/addresses/{address_id}/default": {
+    "status": "200",
+    "operationId": "default_address_api_me_addresses__address_id__default_put",
+    "parameters": [
+      [
+        "address_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/me/wishlist": {
+    "status": "200",
+    "operationId": "wishlist_api_me_wishlist_get",
+    "parameters": []
+  },
+  "PUT /api/me/wishlist/{product_id}": {
+    "status": "200",
+    "operationId": "wishlist_add_api_me_wishlist__product_id__put",
+    "parameters": [
+      [
+        "product_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "DELETE /api/me/wishlist/{product_id}": {
+    "status": "200",
+    "operationId": "wishlist_remove_api_me_wishlist__product_id__delete",
+    "parameters": [
+      [
+        "product_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/cart/quote": {
+    "status": "200",
+    "operationId": "cart_quote_api_cart_quote_post",
+    "parameters": []
+  },
+  "POST /api/orders": {
+    "status": "201",
+    "operationId": "create_order_api_orders_post",
+    "parameters": []
+  },
+  "GET /api/orders": {
+    "status": "200",
+    "operationId": "my_orders_api_orders_get",
+    "parameters": [
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "status",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/orders/{order_id}": {
+    "status": "200",
+    "operationId": "get_order_api_orders__order_id__get",
+    "parameters": [
+      [
+        "order_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/orders/{order_id}/cancel": {
+    "status": "200",
+    "operationId": "cancel_api_orders__order_id__cancel_post",
+    "parameters": [
+      [
+        "order_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/orders/{order_id}/pay": {
+    "status": "200",
+    "operationId": "pay_api_orders__order_id__pay_post",
+    "parameters": [
+      [
+        "order_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/payments/callback/{order_id}": {
+    "status": "200",
+    "operationId": "payment_callback_api_payments_callback__order_id__get",
+    "parameters": [
+      [
+        "order_id",
+        "path",
+        true
+      ],
+      [
+        "Authority",
+        "query",
+        false
+      ],
+      [
+        "Status",
+        "query",
+        false
+      ]
+    ]
+  },
+  "POST /api/orders/{order_id}/verify-payment": {
+    "status": "200",
+    "operationId": "recheck_payment_api_orders__order_id__verify_payment_post",
+    "parameters": [
+      [
+        "order_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/payments/development/{order_id}": {
+    "status": "200",
+    "operationId": "development_payment_api_payments_development__order_id__post",
+    "parameters": [
+      [
+        "order_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/stats": {
+    "status": "200",
+    "operationId": "admin_stats_api_admin_stats_get",
+    "parameters": [
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/admin/integrations": {
+    "status": "200",
+    "operationId": "integrations_api_admin_integrations_get",
+    "parameters": []
+  },
+  "GET /api/admin/order-sms": {
+    "status": "200",
+    "operationId": "get_order_sms_settings_api_admin_order_sms_get",
+    "parameters": []
+  },
+  "PUT /api/admin/order-sms": {
+    "status": "200",
+    "operationId": "update_order_sms_settings_api_admin_order_sms_put",
+    "parameters": []
+  },
+  "GET /api/shipment-reports": {
+    "status": "200",
+    "operationId": "shipment_reports_api_shipment_reports_get",
+    "parameters": []
+  },
+  "GET /api/admin/shipment-reports": {
+    "status": "200",
+    "operationId": "admin_shipment_reports_api_admin_shipment_reports_get",
+    "parameters": [
+      [
+        "published",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "POST /api/admin/shipment-reports": {
+    "status": "201",
+    "operationId": "create_report_api_admin_shipment_reports_post",
+    "parameters": []
+  },
+  "PUT /api/admin/shipment-reports/{report_id}": {
+    "status": "200",
+    "operationId": "update_report_api_admin_shipment_reports__report_id__put",
+    "parameters": [
+      [
+        "report_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/shipment-reports/{report_id}/download": {
+    "status": "200",
+    "operationId": "download_report_api_shipment_reports__report_id__download_get",
+    "parameters": [
+      [
+        "report_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/products": {
+    "status": "200",
+    "operationId": "admin_products_api_admin_products_get",
+    "parameters": [
+      [
+        "category",
+        "query",
+        false
+      ],
+      [
+        "active",
+        "query",
+        false
+      ],
+      [
+        "stock",
+        "query",
+        false
+      ],
+      [
+        "featured",
+        "query",
+        false
+      ],
+      [
+        "sale",
+        "query",
+        false
+      ],
+      [
+        "include_descendants",
+        "query",
+        false
+      ],
+      [
+        "min_price",
+        "query",
+        false
+      ],
+      [
+        "max_price",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "POST /api/admin/products": {
+    "status": "201",
+    "operationId": "create_product_api_admin_products_post",
+    "parameters": []
+  },
+  "PUT /api/admin/products/{pid}": {
+    "status": "200",
+    "operationId": "update_product_api_admin_products__pid__put",
+    "parameters": [
+      [
+        "pid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/products/{pid}": {
+    "status": "200",
+    "operationId": "admin_product_api_admin_products__pid__get",
+    "parameters": [
+      [
+        "pid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "DELETE /api/admin/products/{pid}": {
+    "status": "200",
+    "operationId": "archive_product_api_admin_products__pid__delete",
+    "parameters": [
+      [
+        "pid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/categories": {
+    "status": "200",
+    "operationId": "admin_categories_api_admin_categories_get",
+    "parameters": [
+      [
+        "has_products",
+        "query",
+        false
+      ],
+      [
+        "is_active",
+        "query",
+        false
+      ],
+      [
+        "parent_id",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "POST /api/admin/categories": {
+    "status": "201",
+    "operationId": "create_category_api_admin_categories_post",
+    "parameters": []
+  },
+  "GET /api/admin/categories/tree": {
+    "status": "200",
+    "operationId": "admin_category_tree_api_admin_categories_tree_get",
+    "parameters": []
+  },
+  "GET /api/admin/categories/{cid}": {
+    "status": "200",
+    "operationId": "admin_category_api_admin_categories__cid__get",
+    "parameters": [
+      [
+        "cid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "PUT /api/admin/categories/{cid}": {
+    "status": "200",
+    "operationId": "update_category_api_admin_categories__cid__put",
+    "parameters": [
+      [
+        "cid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "DELETE /api/admin/categories/{cid}": {
+    "status": "200",
+    "operationId": "delete_category_api_admin_categories__cid__delete",
+    "parameters": [
+      [
+        "cid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/categories/{cid}/children": {
+    "status": "200",
+    "operationId": "admin_category_children_api_admin_categories__cid__children_get",
+    "parameters": [
+      [
+        "cid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/admin/categories/reorder": {
+    "status": "200",
+    "operationId": "reorder_categories_api_admin_categories_reorder_post",
+    "parameters": []
+  },
+  "GET /api/admin/orders": {
+    "status": "200",
+    "operationId": "admin_orders_api_admin_orders_get",
+    "parameters": [
+      [
+        "status",
+        "query",
+        false
+      ],
+      [
+        "min_total",
+        "query",
+        false
+      ],
+      [
+        "max_total",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "PATCH /api/admin/orders/{oid}": {
+    "status": "200",
+    "operationId": "update_order_api_admin_orders__oid__patch",
+    "parameters": [
+      [
+        "oid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/orders/{oid}": {
+    "status": "200",
+    "operationId": "admin_order_api_admin_orders__oid__get",
+    "parameters": [
+      [
+        "oid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/customers": {
+    "status": "200",
+    "operationId": "customers_api_admin_customers_get",
+    "parameters": [
+      [
+        "has_address",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/admin/coupons": {
+    "status": "200",
+    "operationId": "coupons_api_admin_coupons_get",
+    "parameters": [
+      [
+        "status",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "POST /api/admin/coupons": {
+    "status": "201",
+    "operationId": "create_coupon_api_admin_coupons_post",
+    "parameters": []
+  },
+  "PUT /api/admin/coupons/{cid}": {
+    "status": "200",
+    "operationId": "update_coupon_api_admin_coupons__cid__put",
+    "parameters": [
+      [
+        "cid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "PUT /api/admin/settings": {
+    "status": "200",
+    "operationId": "update_settings_api_admin_settings_put",
+    "parameters": []
+  },
+  "GET /api/admin/media": {
+    "status": "200",
+    "operationId": "media_list_api_admin_media_get",
+    "parameters": [
+      [
+        "kind",
+        "query",
+        false
+      ],
+      [
+        "visibility",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "POST /api/admin/media": {
+    "status": "201",
+    "operationId": "upload_media_api_admin_media_post",
+    "parameters": []
+  },
+  "GET /api/media/{mid}/content": {
+    "status": "200",
+    "operationId": "media_content_api_media__mid__content_get",
+    "parameters": [
+      [
+        "mid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/music": {
+    "status": "200",
+    "operationId": "public_music_api_music_get",
+    "parameters": []
+  },
+  "GET /api/music/{track_id}/content": {
+    "status": "200",
+    "operationId": "music_content_api_music__track_id__content_get",
+    "parameters": [
+      [
+        "track_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/music": {
+    "status": "200",
+    "operationId": "admin_music_api_admin_music_get",
+    "parameters": []
+  },
+  "POST /api/admin/music": {
+    "status": "201",
+    "operationId": "upload_music_api_admin_music_post",
+    "parameters": []
+  },
+  "DELETE /api/admin/music/{track_id}": {
+    "status": "204",
+    "operationId": "delete_music_api_admin_music__track_id__delete",
+    "parameters": [
+      [
+        "track_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "GET /api/admin/dashboard/{section}": {
+    "status": "200",
+    "operationId": "business_dashboard_api_admin_dashboard__section__get",
+    "parameters": [
+      [
+        "section",
+        "path",
+        true
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/admin/system/thresholds": {
+    "status": "200",
+    "operationId": "get_thresholds_api_admin_system_thresholds_get",
+    "parameters": []
+  },
+  "PATCH /api/admin/system/thresholds": {
+    "status": "200",
+    "operationId": "update_thresholds_api_admin_system_thresholds_patch",
+    "parameters": []
+  },
+  "GET /api/admin/system/metrics": {
+    "status": "200",
+    "operationId": "system_metrics_api_admin_system_metrics_get",
+    "parameters": []
+  },
+  "GET /api/admin/system/history": {
+    "status": "200",
+    "operationId": "system_history_api_admin_system_history_get",
+    "parameters": [
+      [
+        "range",
+        "query",
+        false
+      ]
+    ]
+  }
+}

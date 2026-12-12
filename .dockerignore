@@ -1,0 +1,9 @@
+frontend
+node_modules
+.next
+.venv
+.env*
+.runtime
+.git
+__pycache__
+.pytest_cache

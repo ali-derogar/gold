@@ -1,0 +1,108 @@
+name: zarrin
+services:
+  mongo:
+    image: ${DOCKER_MIRROR:-docker.abrha.net}/library/mongo:7
+    restart: unless-stopped
+    command: [mongod, --replSet, rs0, --bind_ip_all, --port, '27028']
+    ports: ['127.0.0.1:${MONGO_PORT:-27029}:27028']
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: [CMD-SHELL, "mongosh --port 27028 --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"localhost:27028\"}] }).ok }' | grep 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  minio:
+    image: ${DOCKER_MIRROR:-docker.abrha.net}/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    restart: unless-stopped
+    command: server /data --console-address ':9001'
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?Run scripts/setup.py}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?Run scripts/setup.py}
+    ports: ['127.0.0.1:${MINIO_PORT:-9025}:9000', '127.0.0.1:${MINIO_CONSOLE_PORT:-9026}:9001']
+    volumes: [minio-data:/data]
+    healthcheck:
+      test: [CMD, curl, -f, http://localhost:9000/minio/health/live]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        DOCKER_MIRROR: ${DOCKER_MIRROR:-docker.abrha.net}
+        PYPI_INDEX_URL: ${PYPI_INDEX_URL:-https://mirror-pypi.runflare.com/simple}
+    env_file: .env
+    environment:
+      MONGO_URI: mongodb://mongo:27028/?replicaSet=rs0&directConnection=true
+      MINIO_ENDPOINT: minio:9000
+      MONITOR_DB: /var/lib/zarrin-monitor/metrics.sqlite3
+      MONITOR_WEB_URL: http://web:3000
+    volumes:
+      - monitor-data:/var/lib/zarrin-monitor:ro
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports: ['127.0.0.1:${API_PORT:-8101}:8000']
+    healthcheck:
+      test: [CMD, python, -c, "import json, urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4))['status'] == 'ok'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+  monitor:
+    image: ${DOCKER_MIRROR:-docker.abrha.net}/library/python:3.12-slim
+    restart: unless-stopped
+    command: [python, -B, /opt/zarrin/system_sampler.py]
+    network_mode: none
+    environment:
+      MONITOR_DB: /var/lib/zarrin-monitor/metrics.sqlite3
+      MONITOR_PROJECT: ${COMPOSE_PROJECT_NAME:-zarrin}
+    volumes:
+      - ./backend/system_sampler.py:/opt/zarrin/system_sampler.py:ro
+      - /:/host-root:ro
+      - /proc:/host-proc:ro
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+      - monitor-data:/var/lib/zarrin-monitor
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    healthcheck:
+      test: [CMD, python, -B, /opt/zarrin/system_sampler.py, --healthcheck]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+  web:
+    build:
+      context: ./frontend
+      args:
+        DOCKER_MIRROR: ${DOCKER_MIRROR:-docker.abrha.net}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://mirror-npm.runflare.com}
+        API_INTERNAL_URL: http://api:8000
+    environment:
+      API_INTERNAL_URL: http://api:8000
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3100}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports: ['127.0.0.1:${WEB_PORT:-3100}:3000']
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 15s
+volumes:
+  mongo-data:
+  minio-data:
+  monitor-data:
