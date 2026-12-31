@@ -144,7 +144,6 @@ export function OrderDetails({ id }: { id: string }) {
       <Breadcrumb current="جزئیات سفارش" />
       <header className="section-head order-detail-masthead">
         <div>
-          <span className="eyebrow">YOUR ORDER / ZARRIN DELIVERY</span>
           <h1 className="order-heading">
             سفارش <b dir="ltr">{order.number}</b>
           </h1>

@@ -119,27 +119,39 @@ interface OverviewStats {
 
 function Overview({ data, period }: { data: OverviewStats; period: string }) {
   return <>
-    <div className="stat-grid">
-      {[
-        { name: 'فروش بازه', value: money(data.revenue), unit: 'تومان · سفارش‌های پرداخت‌شده', icon: TrendingUp, href: '/admin?view=sales&' + period },
-        { name: 'سفارش‌های بازه', value: money(data.orders), unit: `${money(data.pending)} سفارش در انتظار پردازش`, icon: Package, href: '/admin/orders?' + period },
-        { name: 'محصول فعال', value: money(data.products), unit: 'در کاتالوگ فروشگاه', icon: Box, href: '/admin/products?active=true' },
-        { name: 'مشتری ثبت‌شده', value: money(data.customers), unit: 'کل حساب‌های مشتریان', icon: Users, href: '/admin/customers' },
-      ].map((item) => <Link className="stat-card" key={item.name} href={item.href}>
-        <div><span>{item.name}</span><item.icon size={19} /></div><strong>{item.value}</strong><small>{item.unit}</small>
-      </Link>)}
-    </div>
-    <div className="admin-grid">
-      <section className="admin-card">
-        <div className="section-head"><h2>روند فروش روزانه</h2><span className="muted">تومان</span></div>
-        <DailyBars rows={data.daily} valueKey="revenue" />
+    <div className="gallery-admin-overview">
+      <section className="gallery-revenue-panel" aria-labelledby="overview-revenue">
+        <header>
+          <div><h2 id="overview-revenue">فروش بازه</h2><strong>{money(data.revenue)} <small>تومان</small></strong></div>
+          <Link className="icon-button" aria-label="جزئیات فروش" href={'/admin?view=sales&' + period}><ArrowUpRight size={20} /></Link>
+        </header>
+        <div className="gallery-revenue-chart">
+          <h3>روند فروش روزانه</h3>
+          <DailyBars rows={data.daily} valueKey="revenue" />
+        </div>
       </section>
-      <section className="admin-card">
-        <div className="section-head"><h2>موجودی نیازمند بررسی</h2><Link className="text-link" href="/admin/products?active=true&stock=low">همه موارد <ArrowLeft size={14} /></Link></div>
-        {data.low_stock.length ? data.low_stock.slice(0, 4).map((product) => <Link key={product.id} className="table-product" href={'/admin/products/' + product.id}>
-          <img src={product.images[0] || '/placeholder.svg'} alt="" onError={fallbackToPlaceholder} /><span>{product.name}<small className="muted">موجودی {money(product.variants.reduce((sum, variant) => sum + variant.stock, 0))} قطعه</small></span>
-        </Link>) : <p className="admin-note">موجودی پایین گزارش نشده است.</p>}
-      </section>
+      <div className="gallery-admin-stats">
+        {[
+          { name: 'سفارش‌های بازه', value: data.orders, unit: `${money(data.pending)} سفارش در انتظار پردازش`, icon: Package, href: '/admin/orders?' + period },
+          { name: 'محصول فعال', value: data.products, unit: 'فهرست محصولات', icon: Box, href: '/admin/products?active=true' },
+          { name: 'مشتری ثبت‌شده', value: data.customers, unit: 'فهرست مشتریان', icon: Users, href: '/admin/customers' },
+        ].map(({ name, value, unit, icon: Icon, href }) => (
+          <Link className="gallery-admin-stat" href={href} key={name}>
+            <Icon size={20} /><span><strong>{name}</strong><small>{unit}</small></span><b>{money(value)}</b><ArrowLeft size={16} />
+          </Link>
+        ))}
+        <section className="gallery-stock-panel">
+          <div className="section-head"><h2>موجودی پایین</h2>
+            <Link className="text-link" href="/admin/products?active=true&stock=low">همه موارد <ArrowLeft size={14} /></Link>
+          </div>
+          {data.low_stock.length ? data.low_stock.slice(0, 4).map(product => (
+            <Link key={product.id} className="table-product" href={'/admin/products/' + product.id}>
+              <img src={product.images[0] || '/placeholder.svg'} alt="" onError={fallbackToPlaceholder} />
+              <span>{product.name}<small className="muted">موجودی {money(product.variants.reduce((sum, variant) => sum + variant.stock, 0))} قطعه</small></span>
+            </Link>
+          )) : <p className="admin-note">موجودی پایین گزارش نشده است.</p>}
+        </section>
+      </div>
     </div>
     <section className="admin-card"><div className="section-head"><h2>آخرین سفارش‌های بازه</h2><Link className="text-link" href={'/admin/orders?' + period}>همه سفارش‌ها <ArrowLeft size={14} /></Link></div>
       <OrdersTable orders={data.recent_orders} href={(path) => path + '?returnTo=' + encodeURIComponent('/admin?' + period)} />

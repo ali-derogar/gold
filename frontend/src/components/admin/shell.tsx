@@ -21,6 +21,7 @@ import {
   BadgePercent,
   ExternalLink,
   File,
+  Gem,
   ImageIcon,
   LayoutDashboard,
   LifeBuoy,
@@ -50,22 +51,28 @@ import { OrderSmsPanel } from './order-sms';
 import { ProductEditor } from './product-editor';
 import { AdminSettings } from './settings';
 
-const nav = [
-  { id: '', name: 'نمای کلی', icon: LayoutDashboard },
-  { id: 'products', name: 'محصولات', icon: ShoppingBag },
-  { id: 'orders', name: 'سفارش‌ها', icon: Package },
-  { id: 'order-sms', name: 'تنظیمات پیامک', icon: MessageCircle },
-  { id: 'categories', name: 'دسته‌بندی‌ها', icon: Tag },
-  { id: 'support', name: 'پشتیبانی', icon: LifeBuoy },
-  { id: 'reviews', name: 'دیدگاه‌ها', icon: MessageSquare },
-  { id: 'contact-messages', name: 'پیام‌های تماس', icon: Mail },
-  { id: 'customers', name: 'مشتریان', icon: Users },
-  { id: 'coupons', name: 'کدهای تخفیف', icon: BadgePercent },
-  { id: 'media', name: 'کتابخانه رسانه', icon: ImageIcon },
-  { id: 'music', name: 'موزیک فروشگاه', icon: Music },
-  { id: 'shipments', name: 'گزارش‌های ارسال', icon: File },
-  { id: 'settings', name: 'تنظیمات فروشگاه', icon: Settings },
-  { id: 'account', name: 'اطلاعات ورود', icon: Users },
+const navigation = [
+  { label: 'فروش', items: [
+    { id: '', name: 'نمای کلی', icon: LayoutDashboard },
+    { id: 'products', name: 'محصولات', icon: ShoppingBag },
+    { id: 'orders', name: 'سفارش‌ها', icon: Package },
+    { id: 'customers', name: 'مشتریان', icon: Users },
+    { id: 'coupons', name: 'کدهای تخفیف', icon: BadgePercent },
+    { id: 'shipments', name: 'گزارش‌های ارسال', icon: File },
+  ] },
+  { label: 'محتوا و ارتباط', items: [
+    { id: 'categories', name: 'دسته‌بندی‌ها', icon: Tag },
+    { id: 'media', name: 'کتابخانه رسانه', icon: ImageIcon },
+    { id: 'support', name: 'پشتیبانی', icon: LifeBuoy },
+    { id: 'reviews', name: 'دیدگاه‌ها', icon: MessageSquare },
+    { id: 'contact-messages', name: 'پیام‌های تماس', icon: Mail },
+    { id: 'music', name: 'موزیک فروشگاه', icon: Music },
+  ] },
+  { label: 'تنظیمات', items: [
+    { id: 'settings', name: 'تنظیمات فروشگاه', icon: Settings },
+    { id: 'order-sms', name: 'تنظیمات پیامک', icon: MessageCircle },
+    { id: 'account', name: 'اطلاعات ورود', icon: Users },
+  ] },
 ];
 
 export function AdminShell({ section }: { section: string[] }) {
@@ -76,7 +83,7 @@ export function AdminShell({ section }: { section: string[] }) {
 }
 
 function AuthenticatedAdminShell({ section }: { section: string[] }) {
-  const { logout, toast } = useStore();
+  const { logout, toast, user } = useStore();
   const { data: counts, refresh } = useAdminActivityCounts();
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null),
@@ -194,7 +201,7 @@ function AuthenticatedAdminShell({ section }: { section: string[] }) {
       >
         <div className="admin-logo">
           <Link href="/admin" className="wordmark small" onClick={() => setOpen(false)}>
-            زرین
+            <Gem size={24} strokeWidth={1.45} /> گالری زرین
           </Link>
           <small id="admin-sidebar-title">مدیریت فروشگاه</small>
           <button
@@ -208,7 +215,9 @@ function AuthenticatedAdminShell({ section }: { section: string[] }) {
           </button>
         </div>
         <nav aria-label="بخش‌های مدیریت">
-          {nav.map((n) => {
+          {navigation.map(group => <div className="atelier-admin-nav-group" key={group.label}>
+            <span>{group.label}</span>
+            {group.items.map((n) => {
             const count = counts?.[n.id] ?? 0;
             return (
               <Link
@@ -224,7 +233,8 @@ function AuthenticatedAdminShell({ section }: { section: string[] }) {
                 {count > 0 && <span className="admin-nav-count" aria-hidden="true">{money(count)}</span>}
               </Link>
             );
-          })}
+            })}
+          </div>)}
         </nav>
         <button
           type="button"
@@ -257,7 +267,7 @@ function AuthenticatedAdminShell({ section }: { section: string[] }) {
               مشاهده فروشگاه <ExternalLink size={14} />
             </Link>
             <span className="admin-avatar" dir="ltr">
-              ز
+              {user?.name?.trim().slice(0, 1) || 'ز'}
             </span>
           </div>
         </header>

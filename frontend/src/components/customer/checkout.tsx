@@ -5,7 +5,7 @@ import { Empty, ErrorState, Loading, Price, useLoad } from '@/components/ui';
 import { api, ApiError, post } from '@/lib/api';
 import { cartItems, cartLineKey, currentCartLines } from '@/lib/cart';
 import { createClientId } from '@/lib/client-id';
-import type { Address, Order, Quote, Store } from '@/lib/types';
+import { money, type Address, type Order, type Quote, type Store } from '@/lib/types';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -21,6 +21,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { AddressFields, emptyAddress } from './address-fields';
 import { CheckoutNameField, isCheckoutNameComplete, saveCheckoutName } from './checkout-profile';
+import { PurchaseSteps } from './purchase-steps';
 import { Totals } from './checkout-summary';
 import { Login } from './login';
 
@@ -194,16 +195,8 @@ export function Checkout({ coupon }: { coupon: string }) {
     return (
       <main className="container page-content checkout-page">
         <header className="checkout-masthead">
-          <span className="eyebrow">CHECKOUT / 01</span>
-          <h1>تکمیل خرید</h1>
-          <p>برای ادامه، وارد حساب کاربری شوید.</p>
-          <div className="checkout-steps">
-            <span className="active">۱. ورود به حساب</span>
-            <i />
-            <span>۲. اطلاعات ارسال</span>
-            <i />
-            <span>۳. پرداخت</span>
-          </div>
+          <div><h1>تکمیل خرید</h1><p>برای ادامه، وارد حساب کاربری شوید.</p></div>
+          <PurchaseSteps current={1} />
         </header>
         <Login />
       </main>
@@ -211,7 +204,10 @@ export function Checkout({ coupon }: { coupon: string }) {
   if (user.role !== 'customer')
     return <Empty title="برای خرید وارد حساب مشتری شو" action="حساب کاربری" href="/account" />;
   if (!user.phone_verified)
-    return <main className="container page-content checkout-page"><Login verificationPhone={user.phone} /></main>;
+    return <main className="container page-content checkout-page">
+      <header className="checkout-masthead"><div><h1>تکمیل خرید</h1><p>شمارهٔ موبایل حساب را تأیید کنید.</p></div><PurchaseSteps current={1} /></header>
+      <Login verificationPhone={user.phone} />
+    </main>;
   const needsAccountName = !isCheckoutNameComplete(user.name);
   const nameReady = !needsAccountName || isCheckoutNameComplete(accountName);
   const submit = async (e: FormEvent) => {
@@ -289,18 +285,8 @@ export function Checkout({ coupon }: { coupon: string }) {
   return (
     <main className="container page-content checkout-page">
       <header className="checkout-masthead">
-        <div>
-          <span className="eyebrow">CHECKOUT / 02</span>
-          <h1>چند قدم تا انتخابت</h1>
-          <p>آدرس و روش پرداخت را بررسی کن تا سفارش ثبت شود.</p>
-        </div>
-        <div className="checkout-steps">
-          <Link href="/cart">۱. سبد خرید</Link>
-          <i />
-          <span className="active">۲. اطلاعات ارسال</span>
-          <i />
-          <a className="underlined" href="#checkout-agreement">۳. پرداخت</a>
-        </div>
+        <div><h1>تکمیل خرید</h1><p>نشانی تحویل و مبلغ سفارش را بررسی کنید.</p></div>
+        <PurchaseSteps current={1} />
       </header>
       <form onSubmit={submit} className="two-column checkout-workspace">
         <div className="checkout-form-column">
@@ -362,34 +348,6 @@ export function Checkout({ coupon }: { coupon: string }) {
           </div>
           <div className="panel checkout-section">
             <h2>
-              <ShoppingBag size={19} />
-              مرور سفارش
-            </h2>
-            <div className="checkout-items">
-              {(quote?.items || cart).map((l) => (
-                <div key={cartLineKey(l)}>
-                  <img
-                    src={quote ? l.image || '/placeholder.svg' : '/placeholder.svg'}
-                    alt={l.name}
-                  />
-                  <div>
-                    <strong>{l.name}</strong>
-                    <LineContents line={l} />
-                  </div>
-                  {quote ? (
-                    <Price value={l.price * l.quantity} />
-                  ) : (
-                    <small className="muted">قیمت پس از بررسی</small>
-                  )}
-                </div>
-              ))}
-            </div>
-            <Link href="/cart" className="text-link">
-              ویرایش سبد خرید <Pencil size={14} />
-            </Link>
-          </div>
-          <div className="panel checkout-section">
-            <h2>
               <CreditCard size={19} />
               روش پرداخت
             </h2>
@@ -424,9 +382,10 @@ export function Checkout({ coupon }: { coupon: string }) {
               کاربری ادامه بده.
             </p>
           </div>
-          <div className="panel checkout-section">
+          <details className="panel checkout-section gallery-checkout-note">
+            <summary>افزودن توضیحات سفارش <span>اختیاری</span></summary>
             <label>
-              توضیحات سفارش (اختیاری)
+              یادداشت برای آماده‌سازی یا ارسال
               <textarea
                 value={note}
                 disabled={busy}
@@ -435,11 +394,23 @@ export function Checkout({ coupon }: { coupon: string }) {
                 onChange={(e) => setNote(e.target.value)}
               />
             </label>
-          </div>
+          </details>
         </div>
         <div className="checkout-summary-column">
           {error && <div className="error-inline" role="alert">{error}</div>}
-          <Totals quote={quote}>
+          <Totals quote={quote} review={<details className="gallery-checkout-review">
+            <summary><ShoppingBag size={17} /> مرور اقلام <span>{money(cart.length)} گزینه</span></summary>
+            <div className="checkout-items">
+              {(quote?.items || cart).map(line => (
+                <div key={cartLineKey(line)}>
+                  <img src={line.image || '/placeholder.svg'} alt="" />
+                  <div><strong>{line.name}</strong><LineContents line={line} /></div>
+                  {quote && <Price value={line.price * line.quantity} />}
+                </div>
+              ))}
+            </div>
+            <Link href="/cart" className="text-link">ویرایش سبد خرید <Pencil size={14} /></Link>
+          </details>}>
             {!quote && (
               <div className="notice" role={quoteError ? 'alert' : 'status'}>
                 {quoteError || 'در حال محاسبه سفارش…'}

@@ -9,6 +9,7 @@ import { money } from '@/lib/types';
 import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { PurchaseSteps } from './purchase-steps';
 import { Totals } from './checkout-summary';
 
 function stockIssue(error: unknown) {
@@ -60,7 +61,10 @@ export function Cart() {
   const totalPieces = cart.reduce((total, item) => total + item.quantity, 0);
   return <main className="container page-content cart-page">
     <Breadcrumb current="سبد خرید" />
-    <header className="page-heading store-page-heading cart-page-heading"><div><span className="eyebrow">گالری زرین</span><h1>سبد خرید</h1><p>{cart.length ? `${money(totalPieces)} قطعه در ${money(cart.length)} گزینه` : 'گزینه‌های انتخابی شما'}</p></div><span className="page-heading-stamp" dir="ltr">ZARRIN<br />CART</span></header>
+    <header className="page-heading store-page-heading cart-page-heading">
+      <div><h1>سبد خرید</h1>{cart.length > 0 && <p>{money(totalPieces)} قطعه در {money(cart.length)} گزینه</p>}</div>
+      <PurchaseSteps current={0} />
+    </header>
     {!cart.length ? <Empty title="سبد خرید خالی است" text="از میان زیورآلات، گزینهٔ سایز و وزن دلخواهتان را انتخاب کنید." action="دیدن محصولات" href="/shop" /> : <div className="cart-workspace">
       <section className="cart-items-panel" aria-label="محصولات سبد خرید"><div className="cart-list-heading"><h2>انتخاب‌های شما</h2><span>{money(cart.length)} گزینه</span></div>
         {cart.map(line => {

@@ -105,8 +105,8 @@ export function Login({
     }
   };
   return (
-    <div className="login-card">
-      <Link href="/" className="customer-login-logo" aria-label="بازگشت به فروشگاه zarrin">
+    <div className="login-card gallery-customer-login">
+      <Link href="/" className="customer-login-logo" aria-label="بازگشت به گالری زرین">
         <StoreLogo alt="گالری زرین" placement="login" />
       </Link>
       <h1>
@@ -117,8 +117,8 @@ export function Login({
             ? 'کد ساخت حساب را وارد کن'
             : 'کد ورود را وارد کن'
           : intent === 'register'
-            ? 'ساخت حساب zarrin'
-            : 'به zarrin خوش اومدی'}
+            ? 'ساخت حساب در گالری زرین'
+            : 'ورود به حساب گالری زرین'}
       </h1>
       {!verifyingPhone && <div
         className="summary-row login-method-tabs"

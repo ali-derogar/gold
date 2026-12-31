@@ -104,8 +104,7 @@ def migrate_verified_customer_phones():
 def migrate_gallery_catalog():
     """Archive the old catalogue and initialize jewelry without touching order history."""
     migration_id = 'jewelry-retail-catalog-v2'
-    if db.settings.find_one({'id': migration_id}, {'_id': 1}):
-        return
+    migration_needed = not bool(db.settings.find_one({'id': migration_id}, {'_id': 1}))
     seed_path = Path(__file__).resolve().parents[1] / 'data' / 'seed.json'
     data = json.loads(seed_path.read_text(encoding='utf-8'))
     stamp = now().isoformat()
@@ -169,8 +168,9 @@ def migrate_gallery_catalog():
         )
         db.settings.insert_one({'id': migration_id, 'completed_at': now()}, session=session)
 
-    with client.start_session() as session:
-        session.with_transaction(migrate)
+    if migration_needed:
+        with client.start_session() as session:
+            session.with_transaction(migrate)
 
     if settings.seed_demo:
         for product in data['products']:
@@ -185,7 +185,7 @@ def migrate_gallery_catalog():
         db.coupons.update_one(
             {'code': 'ZARRIN10'},
             {'$setOnInsert': {
-                'id': 'welcome', 'code': 'ZARRIN10', 'percent': 10, 'min_total': 0,
+                'id': str(uuid4()), 'code': 'ZARRIN10', 'percent': 10, 'min_total': 0,
                 'max_discount': 1000000, 'usage_limit': 1000, 'used': 0,
                 'active': True, 'expires_at': None,
             }},

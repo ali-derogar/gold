@@ -59,5 +59,5 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
       availability: variants.some(variant => variant.stock > 0) ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
     } }),
   };
-  return <><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }} /><ProductDetails p={product} categories={categories} related={related.items} /></>;
+  return <><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }} /><ProductDetails key={product.id} p={product} categories={categories} related={related.items} /></>;
 }

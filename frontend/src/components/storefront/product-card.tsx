@@ -3,15 +3,19 @@ import { useStore } from '@/components/providers';
 import { Price } from '@/components/ui';
 import type { Category, Product } from '@/lib/types';
 import { categoryLabel, grams, money } from '@/lib/types';
-import { ArrowUpLeft, Heart } from 'lucide-react';
+import { ArrowUpLeft, Heart, ShoppingBag, X } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { MediaImage } from './media-image';
+import { GalleryDialog } from './gallery-dialog';
+import { PurchaseOptions } from './purchase-options';
 
 const productImageSizes = '(max-width: 1099px) 50vw, 330px';
 
 export function ProductCard({ p, categories = [] }: { p: Product; categories?: Category[] }) {
   const { wishlist, wishlistLoading, toggleWish } = useStore();
+  const titleId = useId();
+  const [quickView, setQuickView] = useState(false);
   const [preview, setPreview] = useState(false);
   const [readyPreview, setReadyPreview] = useState<string>();
   const alternate = p.images[1];
@@ -37,10 +41,28 @@ export function ProductCard({ p, categories = [] }: { p: Product; categories?: C
     <div className="product-meta">
       <div className="product-category"><span>{categoryLabel(categories, p.category_id).split(' / ').at(-1) || 'زیورآلات'}</span></div>
       <h3><Link href={href}>{p.name}</Link></h3>
-      {lowest ? <><div className="product-card-price-caption">شروع قیمت از</div><Price value={lowest.price} compare={lowest.compare_price} />
-        <small className="muted">{p.variants.length} گزینه · {grams(minWeight)} تا {grams(maxWeight)} گرم</small></>
+      {lowest ? <>{p.variants.length > 1 && <div className="product-card-price-caption">شروع قیمت از</div>}<Price value={lowest.price} compare={lowest.compare_price} />
+        <small className="product-card-spec">{minWeight === maxWeight ? grams(minWeight) : `${grams(minWeight)} تا ${grams(maxWeight)}`} گرم{p.variants.length > 1 ? ` · ${money(p.variants.length)} گزینه` : ` · ${money(lowest.karat)} عیار`}</small></>
         : <small className="muted">گزینه‌ای برای فروش ثبت نشده است</small>}
-      <Link className="quick-buy" href={href}>{available ? 'انتخاب سایز و وزن' : 'مشاهدهٔ محصول'}<ArrowUpLeft size={17} /></Link>
+      {available
+        ? <button type="button" className="quick-buy gallery-quick-buy" aria-haspopup="dialog" onClick={() => setQuickView(true)}>
+            انتخاب و خرید <ShoppingBag size={16} />
+          </button>
+        : <Link className="quick-buy" href={href}>مشاهدهٔ محصول<ArrowUpLeft size={17} /></Link>}
     </div>
+    {quickView && <GalleryDialog className="gallery-preview" titleId={titleId} close={() => setQuickView(false)}>
+      <div className="gallery-preview-layout">
+        <MediaImage className="gallery-preview-image" src={p.images[0] || '/placeholder.svg'} alt={p.name}
+          width={600} height={650} sizes="(max-width: 680px) 100vw, 360px" />
+        <div className="gallery-preview-content">
+          <header>
+            <h2 id={titleId}>{p.name}</h2>
+            <button type="button" className="icon-button" aria-label="بستن" onClick={() => setQuickView(false)}><X size={20} /></button>
+          </header>
+          <PurchaseOptions product={p} />
+          <Link className="atelier-section-link" href={href}>تصاویر و جزئیات محصول <ArrowUpLeft size={17} /></Link>
+        </div>
+      </div>
+    </GalleryDialog>}
   </article>;
 }

@@ -1,13 +1,41 @@
 import Link from 'next/link';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Ruler } from 'lucide-react';
 import { Breadcrumb } from '@/components/ui';
+import { money } from '@/lib/types';
+
 export const metadata = { title: 'راهنمای خرید' };
 const steps = [
   ['انتخاب زیورآلات', 'محصول دلخواه را با دسته‌بندی، نام یا کد کالا پیدا کنید.'],
-  ['انتخاب سایز و وزن', 'در صفحهٔ محصول، ترکیب موجودِ سایز، وزن و عیار را انتخاب کنید. هر ترکیب قیمت نهایی و موجودی جداگانه دارد.'],
-  ['تعیین تعداد', 'تعداد قطعه را مشخص کنید و گزینه را به سبد خرید بیفزایید.'],
-  ['مرور سبد', 'قیمت و موجودی از سرور بررسی می‌شود. کد تخفیف و هزینهٔ ارسال نیز پیش از پرداخت محاسبه می‌شوند.'],
-  ['ورود و ثبت نشانی', 'با شماره موبایل وارد شوید و نشانی گیرنده را انتخاب یا ثبت کنید.'],
-  ['پرداخت و پیگیری', 'پس از ثبت سفارش به درگاه پرداخت بروید و وضعیت سفارش و کد مرسوله را از حساب کاربری پیگیری کنید.'],
+  ['سایز، وزن و تعداد', 'در صفحهٔ محصول، ترکیب سایز، وزن و عیار را انتخاب کنید. تعداد قطعه را وارد کنید و مبلغ را پیش از افزودن به سبد ببینید.'],
+  ['مرور سبد خرید', 'قیمت و موجودی دوباره بررسی می‌شود. کد تخفیف و هزینهٔ ارسال نیز پیش از پرداخت محاسبه می‌شوند.'],
+  ['ثبت نشانی و پرداخت', 'با شمارهٔ موبایل وارد شوید، نشانی گیرنده را وارد کنید و پس از ثبت سفارش به درگاه پرداخت بروید.'],
+  ['پیگیری سفارش', 'وضعیت سفارش و کد مرسوله را در حساب کاربری یا صفحهٔ پیگیری بررسی کنید.'],
 ];
-export default function GuidePage() { return <main className="container page-content info-page guide-page"><Breadcrumb current="راهنمای خرید" /><header className="page-heading store-page-heading info-masthead"><div><span className="eyebrow">گالری زرین · راهنمای خرید</span><h1>از انتخاب تا تحویل</h1><p>خرید تکی طلا با جزئیات روشن برای هر گزینه.</p></div><span className="page-heading-stamp">زرین<br />راهنما</span></header><article className="content-copy info-page-copy guide-copy"><div className="guide-steps">{steps.map(([title, text], index) => <section className="guide-step" key={title}><span dir="ltr">{String(index + 1).padStart(2, '0')}</span><div><h2>{title}</h2><p>{text}</p></div></section>)}</div><div className="guide-footer"><Link href="/shop" className="btn">شروع انتخاب <ArrowLeft size={17} /></Link><p>پرسشی دارید؟ <Link className="underlined" href="/faq">پرسش‌های متداول</Link> یا <Link className="underlined" href="/support">پشتیبانی</Link> را ببینید.</p></div></article></main>; }
+
+export default function GuidePage() {
+  return (
+    <main className="container page-content info-page guide-page">
+      <Breadcrumb current="راهنمای خرید" />
+      <header className="page-heading store-page-heading info-masthead"><div><h1>راهنمای خرید</h1><p>از انتخاب سایز تا تحویل سفارش</p></div></header>
+      <div className="atelier-guide-layout">
+        <section id="ring-size" className="panel atelier-sizing">
+          <Ruler size={28} strokeWidth={1.5} aria-hidden="true" />
+          <h2>اندازه‌گیری سایز انگشتر</h2>
+          <ol>
+            <li>انگشتری را که برای همان انگشت مناسب است، روی سطح صاف بگذارید.</li>
+            <li>با خط‌کش، قطر داخلی حلقه را از یک لبهٔ داخلی تا لبهٔ مقابل، بر حسب میلی‌متر اندازه بگیرید.</li>
+            <li>اندازه را با راهنمای همان محصول تطبیق دهید. اگر بین دو سایز هستید، پیش از خرید از گالری بپرسید.</li>
+          </ol>
+          <Link href="/support" className="atelier-section-link">پرسش دربارهٔ سایز<ArrowLeft size={17} /></Link>
+        </section>
+        <article className="content-copy info-page-copy guide-copy">
+          <h2>مراحل سفارش</h2>
+          <div className="guide-steps">{steps.map(([title, description], index) => (
+            <section className="guide-step" key={title}><span>{money(index + 1)}</span><div><h3>{title}</h3><p>{description}</p></div></section>
+          ))}</div>
+          <div className="guide-footer"><Link href="/shop" className="btn">دیدن زیورآلات <ArrowLeft size={17} /></Link><Link className="text-link" href="/faq">پرسش‌های متداول</Link></div>
+        </article>
+      </div>
+    </main>
+  );
+}

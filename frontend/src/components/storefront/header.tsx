@@ -7,6 +7,7 @@ import {
   ArrowUpLeft,
   ChevronLeft,
   Download,
+  Gem,
   Headset,
   Heart,
   House,
@@ -89,7 +90,7 @@ export function Header({ store, categories }: { store: Store; categories: Catego
   useEffect(() => {
     const shell = headerRef.current?.closest<HTMLElement>('.storefront-shell');
     if (!shell) return;
-    shell.style.setProperty('--street-sticky-panel-top', headerHidden ? '16px' : '150px');
+    shell.style.setProperty('--street-sticky-panel-top', headerHidden ? '16px' : '96px');
     return () => {
       shell.style.removeProperty('--street-sticky-panel-top');
     };
@@ -237,11 +238,9 @@ export function Header({ store, categories }: { store: Store; categories: Catego
   return (
     <>
       <div className="street-announcement">
-        <span dir="ltr">{store.header_motto || 'ZARRIN / OPEN FOR EVERY STYLE'}</span>
-        <span>{store.announcement}</span>
-        <Link href="/shop?sale=true">
-          {store.header_sale_cta || 'دیدن تخفیف‌ها'} <ArrowUpLeft size={15} />
-        </Link>
+        <Gem size={13} aria-hidden="true" />
+        <span>{store.announcement || 'زیورآلات طلا با وزن و قیمت مشخص'}</span>
+        <Link href="/track">پیگیری سفارش <ArrowUpLeft size={13} /></Link>
       </div>
       <header
         ref={headerRef}
@@ -249,110 +248,42 @@ export function Header({ store, categories }: { store: Store; categories: Catego
         onFocusCapture={() => updateHeaderVisibility(false)}
       >
         <div className="street-header-main container">
+          <Link className="street-brand" href="/" aria-label={'صفحه اصلی ' + store.name}>
+            <StoreLogo src={logo} alt="" placement="header" />
+            <span>{store.name}</span>
+          </Link>
+          <nav className="street-desktop-nav" aria-label="منوی اصلی">
+            <Link className={allProductsCurrent ? 'active' : ''} aria-current={allProductsCurrent ? 'page' : undefined} href="/shop">همهٔ زیورآلات</Link>
+            {categories.slice(0, 3).map(category => (
+              <Link className={!saleActive && categoryId === category.id ? 'active' : ''}
+                aria-current={!saleActive && categoryId === category.id ? 'page' : undefined}
+                href={`/shop?category=${encodeURIComponent(category.id)}`} key={category.id}>
+                {category.name}
+              </Link>
+            ))}
+            <Link className={saleActive ? 'active' : ''} aria-current={saleActive ? 'page' : undefined} href="/shop?sale=true">تخفیف‌ها</Link>
+          </nav>
           <div className="street-header-start">
-            <button
-              ref={menuTrigger}
-              className="street-round-action"
-              aria-haspopup="dialog"
-              aria-expanded={menu}
-              aria-controls="street-menu-dialog"
-              onClick={() => setMenu(true)}
-              aria-label="باز کردن فهرست"
-            >
+            <button ref={menuTrigger} className="street-round-action"
+              aria-haspopup="dialog" aria-expanded={menu} aria-controls="street-menu-dialog"
+              onClick={() => setMenu(true)} aria-label="باز کردن فهرست">
               <Menu size={21} />
             </button>
-            <button
-              ref={searchTrigger}
-              className="street-search-trigger"
-              aria-haspopup="dialog"
-              aria-expanded={search}
-              aria-controls="street-search-dialog"
-              onClick={(e) => openSearch(e.currentTarget)}
-            >
-              <span className="street-search-trigger-icon">
-                <Search size={18} />
-              </span>
-              <span>
-                جستجو در گالری زرین<small>نام محصول یا دسته‌بندی</small>
-              </span>
-              <ArrowUpLeft className="street-search-trigger-arrow" size={17} />
+            <button ref={searchTrigger} className="street-search-trigger"
+              aria-haspopup="dialog" aria-expanded={search} aria-controls="street-search-dialog"
+              onClick={event => openSearch(event.currentTarget)} aria-label="جستجو">
+              <Search size={20} />
             </button>
           </div>
-          <Link className="street-brand" href="/" aria-label={'صفحه اصلی ' + store.name}>
-            <StoreLogo src={logo} alt={store.name} placement="header" />
-          </Link>
           <div className="street-header-actions">
-            <Link href="/wishlist" aria-label="علاقه‌مندی‌ها">
-              <Heart size={20} />
-            </Link>
-            <Link href={user?.role === 'admin' ? '/admin' : '/account'} aria-label="حساب کاربری">
-              <UserRound size={20} />
-            </Link>
+            <Link href="/wishlist" aria-label="علاقه‌مندی‌ها"><Heart size={20} /></Link>
+            <Link href={user?.role === 'admin' ? '/admin' : '/account'} aria-label="حساب کاربری"><UserRound size={20} /></Link>
             <Link className="street-cart-link" href="/cart" aria-label={`سبد خرید، ${money(count)} قطعه`}>
               <ShoppingBag size={20} />
               {count > 0 && <span aria-hidden="true">{money(count)}</span>}
             </Link>
-            <Link className="street-install-link" href="/install">
-              <Download size={18} />
-              <span>نصب برنامه</span>
-            </Link>
           </div>
         </div>
-        <nav className="street-desktop-nav container" aria-label="منوی اصلی">
-          <Link
-            className={pathname === '/' ? 'active' : ''}
-            aria-current={pathname === '/' ? 'page' : undefined}
-            href="/"
-          >
-            خانه
-          </Link>
-          <Link
-            className={allProductsCurrent ? 'active' : ''}
-            aria-current={allProductsCurrent ? 'page' : undefined}
-            href="/shop"
-          >
-            همه محصولات
-          </Link>
-          {categories.slice(0, 3).map((c) => (
-            <Link
-              className={!saleActive && categoryId === c.id ? 'active' : ''}
-              href={`/shop?category=${encodeURIComponent(c.id)}`}
-              aria-current={!saleActive && categoryId === c.id ? 'page' : undefined}
-              key={c.id}
-            >
-              {c.name}
-            </Link>
-          ))}
-          <Link
-            className={`street-sale-nav ${saleActive ? 'active' : ''}`}
-            aria-current={saleActive ? 'page' : undefined}
-            href="/shop?sale=true"
-          >
-            تخفیف‌ها ✳
-          </Link>
-          <span className="street-nav-spacer" />
-          <Link
-            className={pathname === '/about' ? 'active' : ''}
-            aria-current={pathname === '/about' ? 'page' : undefined}
-            href="/about"
-          >
-            درباره ما
-          </Link>
-          <Link
-            className={pathname === '/contact' ? 'active' : ''}
-            aria-current={pathname === '/contact' ? 'page' : undefined}
-            href="/contact"
-          >
-            تماس با ما
-          </Link>
-          <Link
-            className={pathname === '/track' ? 'active' : ''}
-            aria-current={pathname === '/track' ? 'page' : undefined}
-            href="/track"
-          >
-            پیگیری سفارش
-          </Link>
-        </nav>
       </header>
       <nav className="street-mobile-nav" aria-label="ناوبری موبایل">
         <Link
@@ -371,15 +302,12 @@ export function Header({ store, categories }: { store: Store; categories: Catego
           <LayoutGrid size={21} />
           فروشگاه
         </Link>
-        <button
-          aria-haspopup="dialog"
-          aria-expanded={search}
-          aria-controls="street-search-dialog"
-          onClick={(e) => openSearch(e.currentTarget)}
-        >
-          <Search size={21} />
-          جستجو
-        </button>
+        <Link className={`gallery-mobile-cart${pathname === '/cart' ? ' active' : ''}`} href="/cart"
+          aria-current={pathname === '/cart' ? 'page' : undefined}
+          aria-label={`سبد خرید، ${money(count)} قطعه`}>
+          <span><ShoppingBag size={21} />{count > 0 && <b aria-hidden="true">{money(count)}</b>}</span>
+          سبد خرید
+        </Link>
         <Link
           className={pathname === '/wishlist' ? 'active' : ''}
           aria-current={pathname === '/wishlist' ? 'page' : undefined}

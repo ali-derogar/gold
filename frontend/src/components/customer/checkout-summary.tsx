@@ -4,10 +4,11 @@ import { money } from '@/lib/types';
 import { ShieldCheck } from 'lucide-react';
 
 type Summary = Pick<Quote, 'subtotal' | 'shipping' | 'discount' | 'total'>;
-export function Totals({ quote, children }: { quote: Summary | null; children?: React.ReactNode }) {
+export function Totals({ quote, review, children }: { quote: Summary | null; review?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <aside className="summary">
       <h2>خلاصه سفارش</h2>
+      {review}
       {quote && (
         <>
           <div className="summary-row">
