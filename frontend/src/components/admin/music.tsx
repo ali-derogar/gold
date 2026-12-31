@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import type { AdminMusicTrack } from '@/lib/types';
 import { Music, Trash2, Upload } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { AdminStatusBadge } from './status-badge';
 
 const endpoint = '/admin/music';
 
@@ -99,7 +100,10 @@ export function AdminMusic() {
             {load.data.map((track) => (
               <li key={track.id}>
                 <bdi>{track.title}</bdi>
-                {track.deleting && <small className="muted">حذف فایل در انتظار تکرار</small>}
+                <AdminStatusBadge
+                  label={track.deleting ? 'حذف فایل در انتظار تکرار' : 'آمادهٔ پخش'}
+                  tone={track.deleting ? 'warning' : 'success'}
+                />
                 <button
                   type="button"
                   className="btn outline small"

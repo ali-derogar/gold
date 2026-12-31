@@ -3,22 +3,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Providers, useStore } from './providers';
-import { Account, Cart, Checkout, Wishlist } from './customer';
+import { Account, Cart, Checkout, Track, Wishlist } from './customer';
 import { OrderPicker } from './order-picker';
 import { AdminShell } from './admin';
-import { ProductDetails } from './storefront';
+import { Shop, ProductDetails } from './storefront';
 import { SupportPage } from './support';
 import { ProductReviews } from './reviews';
 import { useLoad } from './ui';
+import { AUTH_CHANGE_KEY } from '@/lib/api';
 import { readCart } from '@/lib/cart';
 import type { CartLine, Order, Product, Ticket } from '@/lib/types';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock('next/link', () => ({ default: ({ children, href, ...props }: React.PropsWithChildren<{ href: string }>) => <a href={href} {...props}>{children}</a> }));
 vi.mock('next/navigation', () => ({ useRouter: () => navigation, usePathname: () => '/', useSearchParams: () => new URLSearchParams() }));
-const specs = { weight_mg: 2200, karat: 18, sku: 'T1', size: '' };
-const product: Product = { id: 'p1', slug: 'one', name: 'انگشتر اول', category_id: 'c1', price: 100000, compare_price: 0, images: ['/one.webp'], description: 'محصول آزمایشی', active: true, featured: false, stock: 2, ...specs };
-const line: CartLine = { product_id: 'p1', name: product.name, quantity: 1, image: '/one.webp', price: 100000, slug: 'one', ...specs };
+const parts = [{ color: 'مشکی', size: 'L', quantity: 2 }];
+const pack = { id: 'shared', parts, piece_count: 2, stock: 2, price: 100000, compare_price: 0 };
+const product: Product = { id: 'p1', slug: 'one', name: 'هودی اول', sku: 'T1', category_id: 'c1', price: 100000, compare_price: 0, images: ['/one.webp'], description: 'محصول آزمایشی', variants: [{ id: 'shared', color: 'مشکی', hex: '#202020', size: 'L', stock: 2 }], active: true, featured: false, pack };
+const line: CartLine = { product_id: 'p1', pack_id: 'shared', parts, piece_count: 2, name: 'هودی اول', quantity: 1, image: '/one.webp', price: 100000, slug: 'one' };
 const account = { id: 'u1', name: 'مشتری تست', phone: '09121112222', role: 'customer', phone_verified: true, addresses: [] };
 const address = { id: 'a1', name: account.name, phone: account.phone, province: 'تهران', city: 'تهران', address: 'خیابان آزمایشی، پلاک دوازده', postal_code: '1234567890' };
 const order: Order = { id: 'o1', number: 'VG-NEW', status: 'pending', items: [line], subtotal: 100000, shipping: 85000, discount: 0, total: 185000, coupon: '', address, phone: account.phone, created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 1800000).toISOString(), tracking_code: '', note: '' };
@@ -30,14 +32,14 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('Cart identity and persistence', () => {
   it('changes and removes only the selected product when pack identifiers are shared', async () => {
-    const second = { ...line, product_id: 'p2', name: 'انگشتر دوم', price: 200000, slug: 'two' };
+    const second = { ...line, product_id: 'p2', name: 'هودی دوم', price: 200000, slug: 'two' };
     localStorage.setItem('zarrin-cart', JSON.stringify([line, second]));
     vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
       if (url.includes('/cart/quote')) { const items = JSON.parse(options?.body as string).items.map((item: CartLine) => ({ ...(item.product_id === 'p1' ? line : second), quantity: item.quantity })); return response({ items, subtotal: 300000, shipping: 0, discount: 0, total: 300000 }); }
       return response({}, 401);
     }));
     const user = userEvent.setup(); wrap(<Cart />);
-    const row = (await screen.findAllByText('انگشتر دوم'))[0].closest('.cart-line') as HTMLElement;
+    const row = (await screen.findAllByText('هودی دوم'))[0].closest('.cart-line') as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'افزایش تعداد' }));
     await waitFor(() => expect(JSON.parse(screen.getByTestId('cart').textContent! ).map((l: CartLine) => l.quantity)).toEqual([1, 2]));
     await user.click(within(row).getByRole('button', { name: 'حذف' }));
@@ -47,7 +49,7 @@ describe('Cart identity and persistence', () => {
     const user = userEvent.setup(); wrap(<div />);
     await user.click(screen.getByRole('button', { name: 'افزودن سریع تست' }));
     expect(JSON.parse(screen.getByTestId('cart').textContent!)[0].quantity).toBe(2);
-    expect(screen.getByText('تعداد انتخابی بیشتر از موجودی محصول است')).toBeTruthy();
+    expect(screen.getByText('تعداد انتخابی بیشتر از موجودی پک است')).toBeTruthy();
   });
   it('keeps the cart usable when browser storage is unavailable', async () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage blocked'); });
@@ -58,6 +60,26 @@ describe('Cart identity and persistence', () => {
 });
 
 describe('Account separation and data freshness', () => {
+  it('discards account data when another tab changes the login even if reloading the profile fails', async () => {
+    let nextProfile = response(account);
+    vi.stubGlobal('fetch', vi.fn((url: string) => url.endsWith('/me') ? nextProfile : response([])));
+    wrap(<div />);
+    await waitFor(() => expect(screen.getByTestId('actor').textContent).toBe('u1'));
+
+    let finishOldProfile!: (value: Response) => void;
+    nextProfile = new Promise(resolve => { finishOldProfile = resolve; });
+    fireEvent.focus(window);
+    localStorage.setItem(AUTH_CHANGE_KEY, 'changed-in-another-tab');
+    nextProfile = response({ detail: 'دریافت حساب انجام نشد' }, 503);
+    fireEvent(window, new StorageEvent('storage', { key: AUTH_CHANGE_KEY, newValue: 'changed-in-another-tab' }));
+    await act(async () => finishOldProfile(await response(account)));
+    expect(screen.getByTestId('actor').textContent).toBe('guest');
+
+    nextProfile = response({ ...account, id: 'u2' });
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByTestId('actor').textContent).toBe('u2'));
+  });
+
   it('ignores an expired response from the previous account after another account signs in', async () => {
     let current = account, finishOld!: (response: Response) => void;
     function PrivateOrders() { const { user } = useStore(); const orders = useLoad<{ label: string }>(user ? '/orders' : null); return <div>{orders.data?.label}</div>; }
@@ -103,7 +125,7 @@ describe('Account separation and data freshness', () => {
   });
   it('loads each account wishlist from the server without importing a previous account cache', async () => {
     let current = account;
-    localStorage.setItem('zarrin-wishes:guest', JSON.stringify(['legacy-guest']));
+    localStorage.setItem('zarrin-wishes', JSON.stringify(['legacy-guest']));
     const fetcher = vi.fn((url: string) => url.endsWith('/me') ? response(current) : url.endsWith('/me/wishlist') ? response([{ ...product, id: current.id === 'u1' ? 'first-account' : 'second-account' }]) : response({}));
     vi.stubGlobal('fetch', fetcher); const user = userEvent.setup(); wrap(<div />);
     await waitFor(() => expect(screen.getByTestId('wishes').textContent).toBe('["first-account"]'));
@@ -113,6 +135,22 @@ describe('Account separation and data freshness', () => {
     expect(fetcher.mock.calls.some(([url]) => url.includes('/wishlist/'))).toBe(false);
     await user.click(screen.getByRole('button', { name: 'خروج تست' }));
     await waitFor(() => expect(screen.getByTestId('wishes').textContent).toBe('["legacy-guest"]'));
+  });
+
+  it('keeps guest favorites in sync with changes from another tab', async () => {
+    const key = 'zarrin-wishes:guest';
+    localStorage.setItem(key, JSON.stringify(['p1']));
+    wrap(<div />);
+    await waitFor(() => expect(screen.getByTestId('wishes').textContent).toBe('["p1"]'));
+
+    const updated = JSON.stringify(['p1', 'p2']);
+    localStorage.setItem(key, updated);
+    fireEvent(window, new StorageEvent('storage', { key, newValue: updated }));
+    expect(screen.getByTestId('wishes').textContent).toBe(updated);
+
+    localStorage.clear();
+    fireEvent(window, new StorageEvent('storage', { key: null }));
+    expect(screen.getByTestId('wishes').textContent).toBe('[]');
   });
   it('does not restore a logged-out session when an older account refresh finishes late', async () => {
     let calls = 0, resolveOld!: (response: Response) => void;
@@ -271,29 +309,227 @@ describe('Complete order history and recovery', () => {
   it('shows a recoverable server error instead of an empty wishlist when product loading fails', async () => {
     localStorage.setItem('zarrin-wishes:guest', JSON.stringify(['p1']));
     let failed = true;
-    vi.stubGlobal('fetch', vi.fn((url: string) => url.endsWith('/products/p1') ? failed ? response({ detail: 'دریافت کالا موقتاً ممکن نیست' }, 503) : response(product) : response({}, 401)));
+    vi.stubGlobal('fetch', vi.fn((url: string) => url.endsWith('/products/p1?by=id') ? failed ? response({ detail: 'دریافت کالا موقتاً ممکن نیست' }, 503) : response(product) : response({}, 401)));
     const user = userEvent.setup(); wrap(<Wishlist />);
     expect(await screen.findByText('دریافت کالا موقتاً ممکن نیست')).toBeTruthy();
     expect(screen.queryByText('هنوز چیزی اینجا ذخیره نکردی')).toBeNull();
     failed = false;
     await user.click(screen.getByRole('button', { name: 'تلاش دوباره' }));
-    expect(await screen.findByRole('heading', { name: 'انگشتر اول' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'هودی اول' })).toBeTruthy();
+  });
+
+  it('loads a guest wish by product ID even when another product uses it as a slug', async () => {
+    localStorage.setItem('zarrin-wishes:guest', '["p1"]');
+    const sameSlug = { ...product, id: 'p2', slug: 'p1', name: 'محصول دیگر' };
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/products/p1?by=id')) return response(product);
+      if (url.endsWith('/products/p1')) return response(sameSlug);
+      return response({}, 401);
+    }));
+    wrap(<Wishlist />);
+
+    expect(await screen.findByRole('heading', { name: product.name })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: sameSlug.name })).toBeNull();
+  });
+
+  it('shows the account wishlist loading and lets the buyer retry a failed list request', async () => {
+    let finishList!: (value: Response) => void;
+    let requests = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/me')) return response(account);
+      if (url.endsWith('/me/wishlist')) {
+        if (++requests === 1) return new Promise<Response>(resolve => { finishList = resolve; });
+        return response([product]);
+      }
+      if (url.endsWith('/products/p1?by=id')) return response(product);
+      return response([]);
+    }));
+    const user = userEvent.setup();
+    wrap(<Wishlist />);
+    await waitFor(() => expect(finishList).toBeDefined());
+    expect(screen.queryByText('هنوز چیزی اینجا ذخیره نکردی')).toBeNull();
+    expect(screen.getByText('در حال دریافت اطلاعات…')).toBeTruthy();
+
+    await act(async () => finishList(await response({ detail: 'فهرست حساب موقتاً در دسترس نیست' }, 503)));
+    expect(await screen.findByText('فهرست حساب موقتاً در دسترس نیست')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'تلاش دوباره' }));
+    expect(await screen.findByRole('heading', { name: product.name })).toBeTruthy();
+    expect(requests).toBe(2);
+  });
+
+  it('merges the guest list after retrying a failed account load', async () => {
+    localStorage.setItem('zarrin-wishes:guest', '["p1"]');
+    let signedIn = false;
+    let imported = 0;
+    let requests = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return signedIn ? response(account) : response({}, 401);
+      if (url.endsWith('/me/wishlist')) {
+        if (++requests === 1) return response({ detail: 'فهرست حساب موقتاً در دسترس نیست' }, 503);
+        return response(imported ? [product] : []);
+      }
+      if (url.endsWith('/me/wishlist/p1') && options?.method === 'PUT') {
+        imported += 1;
+        return response({ ok: true });
+      }
+      if (url.endsWith('/products/p1?by=id')) return response(product);
+      return response([]);
+    }));
+    const user = userEvent.setup();
+    wrap(<Wishlist />);
+    await screen.findByRole('heading', { name: product.name });
+
+    signedIn = true;
+    await user.click(screen.getByRole('button', { name: 'تعویض حساب تست' }));
+    await screen.findByText('فهرست حساب موقتاً در دسترس نیست');
+    expect(imported).toBe(0);
+    await user.click(screen.getByRole('button', { name: 'تلاش دوباره' }));
+    await screen.findByRole('heading', { name: product.name });
+    expect(imported).toBe(1);
+    expect(localStorage.getItem('zarrin-wishes:guest')).toBe('[]');
+  });
+
+  it('lets the buyer retry only the guest wishes that could not be transferred', async () => {
+    const second = { ...product, id: 'p2', name: 'هودی دوم' };
+    localStorage.setItem('zarrin-wishes:guest', '["p1","p2"]');
+    let signedIn = false;
+    const imported = new Set<string>();
+    const attempts: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return signedIn ? response(account) : response({}, 401);
+      if (url.endsWith('/me/wishlist')) return response([product, second].filter(item => imported.has(item.id)));
+      if (url.includes('/me/wishlist/') && options?.method === 'PUT') {
+        const id = url.split('/').at(-1)!;
+        if (id === second.id && !attempts.includes(id)) {
+          attempts.push(id);
+          return response({ detail: 'انتقال علاقه‌مندی موقتاً انجام نشد' }, 503);
+        }
+        attempts.push(id);
+        imported.add(id);
+        return response({ ok: true });
+      }
+      if (url.endsWith('/products/p1?by=id')) return response(product);
+      if (url.endsWith('/products/p2?by=id')) return response(second);
+      return response([]);
+    }));
+    const user = userEvent.setup();
+    wrap(<Wishlist />);
+    await screen.findByRole('heading', { name: second.name });
+
+    signedIn = true;
+    await user.click(screen.getByRole('button', { name: 'تعویض حساب تست' }));
+    await screen.findByText('انتقال علاقه‌مندی موقتاً انجام نشد');
+    expect(localStorage.getItem('zarrin-wishes:guest')).toBe('["p2"]');
+    await user.click(screen.getByRole('button', { name: 'تلاش دوباره' }));
+    await screen.findByRole('heading', { name: second.name });
+    expect(screen.getByRole('heading', { name: product.name })).toBeTruthy();
+    expect(attempts).toEqual(['p1', 'p2', 'p2']);
+    expect(localStorage.getItem('zarrin-wishes:guest')).toBe('[]');
   });
 });
 
 describe('Discovery and product presentation', () => {
-  it('previews the selected product photo and opens its size guide', async () => {
-    const user = userEvent.setup();
-    wrap(<ProductDetails p={{ ...product, images: ['/first.webp', '/second.webp'], size_guide: 'قطر داخلی ۱۷ میلی‌متر' }} categories={[]} related={[]} />);
-    await user.click(screen.getByText('راهنمای اندازه'));
-    expect(screen.getByText('قطر داخلی ۱۷ میلی‌متر').closest('details')?.open).toBe(true);
-    await user.click(screen.getByRole('button', { name: 'نمای ۲' }));
-    expect(within(screen.getByRole('button', { name: 'بزرگ‌نمایی تصویر' })).getByRole('img').getAttribute('src')).toBe('/second.webp');
+  it('applies colour, size, available-stock and price filters together', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.includes('/catalogue/filters')) return response({ colors: ['مشکی', 'سفید'], sizes: ['L', 'M'] });
+      if (url.includes('/products?')) return response({ items: [product], page: 1, pages: 1, total: 1 });
+      return response({}, 401);
+    }));
+    const user = userEvent.setup(); wrap(<Shop categories={[]} />);
+    await user.click(screen.getByRole('button', { name: 'فیلتر محصولات' }));
+    await user.selectOptions(screen.getByLabelText('رنگ'), 'سفید');
+    await user.selectOptions(screen.getByLabelText('سایز'), 'M');
+    await user.click(screen.getByRole('checkbox', { name: 'فقط پک‌های موجود' }));
+    const minimum = screen.getByLabelText<HTMLInputElement>('از قیمت (تومان)');
+    const maximum = screen.getByLabelText<HTMLInputElement>('تا قیمت (تومان)');
+    await user.type(minimum, '۵۰۰۰۰');
+    await user.click(maximum);
+    await user.paste('19.000.000');
+    expect(minimum.value).toBe('50.000');
+    expect(maximum.value).toBe('19.000.000');
+    maximum.setSelectionRange(2, 2);
+    await user.keyboard('{Delete}');
+    expect(maximum.value).toBe('19.000.000');
+    expect(maximum.selectionStart).toBe(3);
+    maximum.setSelectionRange(1, 2);
+    await user.keyboard('8');
+    expect(maximum.value).toBe('18.000.000');
+    await user.click(screen.getByRole('button', { name: 'اعمال فیلتر' }));
+    const params = new URLSearchParams(navigation.push.mock.calls.at(-1)![0].split('?')[1]);
+    expect(Object.fromEntries(params)).toMatchObject({ color: 'سفید', size: 'M', in_stock: 'true', min_price: '50000', max_price: '18000000' });
   });
-
+  it('opens the product size guide and image zoom and closes either with Escape', async () => {
+    const user = userEvent.setup(); wrap(<ProductDetails p={{ ...product, size_guide: 'سایز L: عرض سینه ۶۰ سانتی‌متر' }} categories={[]} related={[]} />);
+    await user.click(screen.getByRole('button', { name: 'راهنمای سایز' }));
+    expect(screen.getByText('سایز L: عرض سینه ۶۰ سانتی‌متر')).toBeTruthy();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'بزرگ‌نمایی تصویر محصول' }));
+    expect(screen.getByRole('dialog', { name: 'تصویر بزرگ محصول' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.body.style.overflow).not.toBe('hidden');
+  });
 });
 
 describe('Customer support and verified reviews', () => {
+  it('refreshes the tracked order when the same tracking code is submitted again', async () => {
+    const user = userEvent.setup();
+    let status: Order['status'] = 'shipped';
+    const fetcher = vi.fn((url: string) => {
+      if (url.endsWith('/me')) return response(account);
+      if (url.includes('/orders?')) return response({ items: [{ ...order, status }], total: 1, page: 1, pages: 1, counts: {} });
+      return response([]);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    wrap(<Track />);
+    await user.type(await screen.findByLabelText('شماره سفارش'), 'POST-123');
+    const search = screen.getByRole('button', { name: 'پیگیری سفارش' });
+    await user.click(search);
+    await screen.findByText('ارسال شده');
+    expect(fetcher.mock.calls.filter(([url]) => url.includes('q=POST-123'))).toHaveLength(1);
+    status = 'delivered';
+    await user.click(search);
+    await screen.findByText('تحویل شده');
+    expect(fetcher.mock.calls.filter(([url]) => url.includes('q=POST-123'))).toHaveLength(2);
+  });
+
+  it('keeps separate reply drafts when the customer switches conversations', async () => {
+    const user = userEvent.setup();
+    const conversations = ['راهنمای سایز', 'بررسی ارسال'].map((subject, index): Ticket => ({
+      id: `t${index}`, subject, kind: 'question', status: 'open', order_id: '', order_number: '',
+      name: account.name, phone: account.phone, created_at: order.created_at, updated_at: order.created_at, messages: [],
+    }));
+    let finishReply!: (value: Response) => void;
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/me')) return response(account);
+      if (url.endsWith('/me/tickets')) return response(conversations);
+      if (url.endsWith('/me/tickets/t1/messages')) return new Promise<Response>(resolve => { finishReply = resolve; });
+      return response(conversations.find(ticket => url.endsWith(`/tickets/${ticket.id}`)) ?? []);
+    }));
+    wrap(<SupportPage />);
+    const first = await screen.findByRole('button', { name: /راهنمای سایز/ });
+    const second = screen.getByRole('button', { name: /بررسی ارسال/ });
+    const reply = () => screen.findByLabelText<HTMLTextAreaElement>('پیام شما');
+    await user.click(first);
+    await user.type(await reply(), 'راهنمای اندازهٔ محصول');
+    await user.click(second);
+    expect((await reply()).value).toBe('');
+    await user.type(await reply(), 'پرسش دربارهٔ مرسوله');
+    await user.click(first);
+    expect((await reply()).value).toBe('راهنمای اندازهٔ محصول');
+    await user.click(second);
+    expect((await reply()).value).toBe('پرسش دربارهٔ مرسوله');
+
+    await user.click(screen.getByRole('button', { name: 'ارسال پاسخ' }));
+    expect((first as HTMLButtonElement).disabled).toBe(true);
+    conversations[1].messages = [{ id: 'm1', author: 'customer', body: 'پرسش دربارهٔ مرسوله', created_at: order.created_at }];
+    await act(async () => finishReply(await response(conversations[1])));
+    expect((await reply()).value).toBe('');
+    await user.click(await screen.findByRole('button', { name: /راهنمای سایز/ }));
+    expect((await reply()).value).toBe('راهنمای اندازهٔ محصول');
+  });
+
   it('refreshes an open conversation without discarding a draft reply', async () => {
     const user = userEvent.setup();
     const ticket: Ticket = {
@@ -401,6 +637,30 @@ describe('Customer support and verified reviews', () => {
     expect(saved).toMatchObject({ rating: 4, message: 'کیفیت خوب و اندازه مناسبی دارد.', status: 'pending' });
   });
 
+  it('shows the accepted review even if reloading the account review would fail', async () => {
+    const user = userEvent.setup();
+    let saved = false;
+    const fetcher = vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return response(account);
+      if (url.endsWith('/me/reviews/p1')) {
+        return saved ? response({ detail: 'دریافت دیدگاه حساب انجام نشد' }, 503) : response({ can_review: true, review: null });
+      }
+      if (url.endsWith('/products/p1/review')) {
+        saved = true;
+        return response({ ...JSON.parse(String(options?.body)), id: 'r1', status: 'pending' });
+      }
+      return response({ items: [], count: 0, average: 0 });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    wrap(<ProductReviews productId="p1" />);
+    const message = 'اندازهٔ محصول مطابق توضیحات بود.';
+    await user.type(await screen.findByLabelText('متن دیدگاه'), message);
+    await user.click(screen.getByRole('button', { name: 'ثبت دیدگاه' }));
+    await screen.findByText('در انتظار بررسی');
+    expect(screen.getByLabelText<HTMLTextAreaElement>('متن دیدگاه').value).toBe(message);
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/me/reviews/p1'))).toHaveLength(1);
+  });
+
   it('enables saving an existing review only when its text or rating changes', async () => {
     const user = userEvent.setup();
     const review = { id: 'r1', rating: 4, message: 'کیفیت خوب و اندازه مناسبی دارد.', status: 'approved' };
@@ -422,6 +682,217 @@ describe('Customer support and verified reviews', () => {
 
 
 describe('Admin fulfillment', () => {
+  it('keeps a contact message unread until its receipt succeeds and preserves the open note', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const contact = {
+      id: 'contact', name: 'فرستنده', email: '', phone: '', subject: 'پیام دریافتی',
+      message: 'متن پیام', status: 'new', admin_note: '', created_at: order.created_at,
+    };
+    let unreadVersion: string | undefined = 'original-version';
+    let finishReceipt!: (value: Response) => void;
+    const receipts: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return response({ ...account, role: 'admin' });
+      if (url.endsWith('/admin/activity-counts')) return response({ 'contact-messages': unreadVersion ? 1 : 0 });
+      if (url.includes('/admin/contact-messages?')) return response({ items: [
+        { ...contact, unread_version: unreadVersion },
+        { ...contact, id: 'read', subject: 'پیام قبل', status: 'read' },
+        { ...contact, id: 'replied', subject: 'پیام پاسخ‌داده‌شده', status: 'replied' },
+      ], total: 3, page: 1, pages: 1 });
+      if (url.endsWith('/admin/contact-messages/contact')) return response({ ...contact, unread_version: unreadVersion });
+      if (url.endsWith('/admin/activity/contact-messages/contact/seen')) {
+        receipts.push(JSON.parse(options!.body as string).version);
+        if (receipts.length === 1) return new Promise<Response>(resolve => { finishReceipt = resolve; });
+        unreadVersion = undefined;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return response([]);
+    }));
+    wrap(<AdminShell section={['contact-messages']} />);
+    const user = userEvent.setup();
+    const row = (await screen.findByText(contact.subject)).closest('tr')!;
+    expect(row.hasAttribute('data-unread')).toBe(true);
+    expect(within(row).getByText('خوانده‌نشده')).toBeTruthy();
+    expect(screen.getByText('خوانده‌شده', { selector: '.admin-status-badge' }).getAttribute('data-status-tone')).toBe('neutral');
+    expect(screen.getByText('پاسخ‌داده‌شده', { selector: '.admin-status-badge' }).getAttribute('data-status-tone')).toBe('success');
+
+    const open = within(row).getByRole('button', { name: 'مشاهده' });
+    open.focus();
+    await user.keyboard('{Enter}');
+    const note = await screen.findByLabelText<HTMLTextAreaElement>('یادداشت داخلی');
+    await waitFor(() => expect(receipts).toEqual(['original-version']));
+    expect(document.activeElement).toBe(open);
+    await user.type(note, 'پیگیری فردا');
+    await act(async () => finishReceipt(await response({}, 503)));
+    expect(within(row).getByText('خوانده‌نشده')).toBeTruthy();
+
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(row.hasAttribute('data-unread')).toBe(false));
+    expect(receipts).toEqual(['original-version', 'original-version']);
+    expect(within(row).queryByText('خوانده‌نشده')).toBeNull();
+    expect(within(row).getByText('در انتظار پیگیری')).toBeTruthy();
+    expect(note.value).toBe('پیگیری فردا');
+    expect(await screen.findByRole('link', { name: 'پیام‌های تماس' })).toBeTruthy();
+  });
+
+  it('updates the menu counters without navigation and marks only the displayed support version', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const ticket = {
+      id: 't1', subject: 'راهنمای خرید', kind: 'question', status: 'open', order_id: '', order_number: '',
+      phone: account.phone, name: account.name, created_at: order.created_at, updated_at: order.created_at,
+      unread_version: 'shown-version', messages: [],
+    };
+    let orders = 2;
+    let unreadSupport = 1;
+    let countsStatus = 200;
+    const fetcher = vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return response({ ...account, role: 'admin' });
+      if (url.endsWith('/admin/activity-counts')) return response({ orders, support: unreadSupport }, countsStatus);
+      if (url.includes('/admin/tickets?')) return response({ items: [{ ...ticket, unread_version: unreadSupport ? ticket.unread_version : undefined }], total: 1, page: 1, pages: 1 });
+      if (url.endsWith('/admin/tickets/t1')) return response(ticket);
+      if (url.endsWith('/admin/activity/support/t1/seen')) {
+        expect(JSON.parse(options!.body as string)).toEqual({ version: 'shown-version' });
+        unreadSupport = 0;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return response([]);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    wrap(<AdminShell section={['support']} />);
+    const user = userEvent.setup();
+    const menu = within(await screen.findByRole('navigation', { name: 'بخش‌های مدیریت' }));
+    expect(await menu.findByRole('link', { name: 'پشتیبانی، ۱ مورد دیده‌نشده' })).toBeTruthy();
+    expect(menu.getByRole('link', { name: 'سفارش‌ها، ۲ مورد دیده‌نشده' })).toBeTruthy();
+    expect(menu.getByRole('link', { name: 'مشتریان' })).toBeTruthy();
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/seen'))).toBe(false);
+
+    const row = await screen.findByRole('button', { name: /راهنمای خرید/ });
+    expect(within(row).getByText('خوانده‌نشده')).toBeTruthy();
+    await user.click(row);
+    expect(await menu.findByRole('link', { name: 'پشتیبانی' })).toBeTruthy();
+    await waitFor(() => expect(within(row).queryByText('خوانده‌نشده')).toBeNull());
+    expect(within(row).getByText('در انتظار پاسخ')).toBeTruthy();
+
+    orders = 3;
+    countsStatus = 503;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(menu.getByRole('link', { name: 'سفارش‌ها، ۲ مورد دیده‌نشده' })).toBeTruthy();
+    countsStatus = 200;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(await menu.findByRole('link', { name: 'سفارش‌ها، ۳ مورد دیده‌نشده' })).toBeTruthy();
+
+    orders = 4;
+    visibility.mockReturnValue('hidden');
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(menu.getByRole('link', { name: 'سفارش‌ها، ۳ مورد دیده‌نشده' })).toBeTruthy();
+    visibility.mockReturnValue('visible');
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await menu.findByRole('link', { name: 'سفارش‌ها، ۴ مورد دیده‌نشده' })).toBeTruthy();
+  });
+
+  it('keeps a support ticket highlighted when a new message arrives before the displayed version is marked', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const ticket = {
+      id: 't1', subject: 'پیگیری سفارش تازه', kind: 'question', status: 'open', order_id: '', order_number: '',
+      phone: account.phone, name: account.name, created_at: order.created_at, updated_at: order.created_at,
+      messages: [],
+    };
+    let version: string | undefined = 'first';
+    const receipts: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return response({ ...account, role: 'admin' });
+      if (url.endsWith('/admin/activity-counts')) return response({ support: version ? 1 : 0 });
+      if (url.includes('/admin/tickets?')) return response({ items: [{ ...ticket, unread_version: version }], total: 1, page: 1, pages: 1 });
+      if (url.endsWith('/admin/tickets/t1')) return response({ ...ticket, unread_version: version });
+      if (url.endsWith('/admin/activity/support/t1/seen')) {
+        const receipt = JSON.parse(options!.body as string).version;
+        receipts.push(receipt);
+        if (receipt === 'first') {
+          version = 'next';
+          return response({}, 409);
+        }
+        version = undefined;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return response([]);
+    }));
+    wrap(<AdminShell section={['support']} />);
+    const user = userEvent.setup();
+    const row = await screen.findByRole('button', { name: /پیگیری سفارش تازه/ });
+    await user.click(row);
+    await waitFor(() => expect(receipts).toEqual(['first']));
+    expect(within(row).getByText('خوانده‌نشده')).toBeTruthy();
+
+    await user.click(await screen.findByRole('button', { name: 'دریافت پیام‌های تازه' }));
+    await waitFor(() => expect(within(row).queryByText('خوانده‌نشده')).toBeNull());
+    expect(receipts).toEqual(['first', 'next']);
+  });
+
+  it('clears a new customer from the menu only after using the row action', async () => {
+    let unread = true;
+    vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return response({ ...account, role: 'admin' });
+      if (url.endsWith('/admin/activity-counts')) return response({ customers: unread ? 1 : 0 });
+      if (url.includes('/admin/customers?')) return response({
+        items: [{ ...account, created_at: order.created_at, unread_version: unread ? 'customer-version' : undefined }],
+        total: 1, page: 1, pages: 1,
+      });
+      if (url.endsWith(`/admin/activity/customers/${account.id}/seen`)) {
+        expect(JSON.parse(options!.body as string)).toEqual({ version: 'customer-version' });
+        unread = false;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return response([]);
+    }));
+    wrap(<AdminShell section={['customers']} />);
+    const user = userEvent.setup();
+    expect(await screen.findByRole('link', { name: 'مشتریان، ۱ مورد دیده‌نشده' })).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: 'خواندم' }));
+    expect(await screen.findByRole('link', { name: 'مشتریان' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'خواندم' })).toBeNull();
+  });
+
+  it('keeps the current support conversation open while the reply is being saved', async () => {
+    const tickets = ['پیگیری مرسوله', 'راهنمای سایز'].map((subject, index): Ticket => ({
+      id: `ticket-${index}`, subject, kind: 'question', status: 'open', order_id: '', order_number: '',
+      phone: account.phone, name: account.name, updated_at: order.created_at, created_at: order.created_at,
+      messages: [],
+    }));
+    let finishReply!: (value: Response) => void;
+    let aborted = false;
+    vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return response({ ...account, role: 'admin' });
+      if (url.includes('/admin/tickets?')) return response({ items: tickets, total: 2, page: 1, pages: 1 });
+      if (url.endsWith('/admin/tickets/ticket-0/messages')) {
+        options?.signal?.addEventListener('abort', () => { aborted = true; });
+        return new Promise<Response>(resolve => { finishReply = resolve; });
+      }
+      if (url.endsWith('/admin/tickets/ticket-0')) return response(tickets[0]);
+      if (url.endsWith('/admin/tickets/ticket-1')) return response(tickets[1]);
+      return response([]);
+    }));
+    const user = userEvent.setup();
+    wrap(<AdminShell section={['support']} />);
+    await user.click(await screen.findByRole('button', { name: /پیگیری مرسوله/ }));
+    const draft = 'مرسوله فردا ارسال می‌شود.';
+    await user.type(await screen.findByLabelText('پیام شما'), draft);
+    await user.click(screen.getByRole('button', { name: 'ارسال پاسخ' }));
+
+    const second = screen.getByRole<HTMLButtonElement>('button', { name: /راهنمای سایز/ });
+    expect(second.disabled).toBe(true);
+    await user.click(second);
+    expect(aborted).toBe(false);
+    await act(async () => finishReply(await response({ ...tickets[0], status: 'answered', messages: [
+      { id: 'm1', author: 'admin', body: draft, created_at: order.created_at },
+    ] })));
+    expect(await screen.findByText(draft)).toBeTruthy();
+    const available = await screen.findByRole<HTMLButtonElement>('button', { name: /راهنمای سایز/ });
+    expect(available.disabled).toBe(false);
+    await user.click(available);
+    expect(await screen.findByRole('heading', { name: 'راهنمای سایز' })).toBeTruthy();
+  });
+
   it('lists support without exchange and return filters', async () => {
     vi.stubGlobal('fetch', vi.fn((url: string) => {
       if (url.endsWith('/me')) return response({ ...account, role: 'admin' });
@@ -464,14 +935,47 @@ describe('Admin fulfillment', () => {
     await user.selectOptions(await screen.findByLabelText('وضعیت جدید'), 'delivered');
     await user.click(screen.getByRole('button', { name: 'ذخیره وضعیت' }));
     await waitFor(() => expect(current.status).toBe('delivered'));
+    expect(await screen.findByText('تحویل شده')).toBeTruthy();
     expect(await screen.findByText('POST123456')).toBeTruthy();
+    expect(fetcher.mock.calls.filter(([url, options]) => url.endsWith('/admin/orders/o1') && !options?.method)).toHaveLength(1);
   });
-});
 
+  it('refreshes conflicting orders and discards a status change that is no longer valid', async () => {
+    let current = { ...order, status: 'processing' };
+    const fetcher = vi.fn((url: string, options?: RequestInit) => {
+      if (url.endsWith('/me')) return response({ ...account, role: 'admin' });
+      if (url.endsWith('/admin/orders/o1')) {
+        if (options?.method === 'PATCH') {
+          current = { ...current, status: 'shipped', tracking_code: 'POST-NOW' };
+          return response({ detail: 'تغییر وضعیت مجاز نیست' }, 409);
+        }
+        return response(current);
+      }
+      return response([]);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const user = userEvent.setup();
+    wrap(<AdminShell section={['orders', 'o1']} />);
 
-describe('Saved retail cart', () => {
-  it('preserves the saved photo and drops old pack and variant records', () => {
-    const saved = { ...line, image: '/media/custom-photo.webp', quantity: 2 };
-    expect(readCart([saved, { ...saved, pack_id: 'old-pack' }, { ...saved, variant_id: 'old-option' }])).toEqual([saved]);
+    await user.selectOptions(await screen.findByLabelText('وضعیت جدید'), 'shipped');
+    await user.type(screen.getByLabelText('کد مرسوله'), 'POST-OLD');
+    await user.click(screen.getByRole('button', { name: 'ذخیره وضعیت' }));
+    await screen.findByText('POST-NOW');
+    expect(screen.getByRole('alert').textContent).toContain('تغییر وضعیت مجاز نیست');
+    expect(screen.getByLabelText<HTMLSelectElement>('وضعیت جدید').value).toBe('');
+    expect(screen.queryByLabelText('کد مرسوله')).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'ذخیره وضعیت' }).disabled).toBe(true);
+  });
+
+  it('downloads an admin shipment report with a single PDF extension', async () => {
+    const report = { id: 'r1', title: 'گزارش ارسال.PDF', date: '2026-12-01', media_id: 'pdf1', published: false };
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/me')) return response({ ...account, role: 'admin' });
+      if (url.includes('/admin/shipment-reports?')) return response({ items: [report], page: 1, pages: 1, total: 1 });
+      return response([]);
+    }));
+    wrap(<AdminShell section={['shipments']} />);
+    const link = await screen.findByRole('link', { name: 'دریافت PDF' });
+    expect(link.getAttribute('download')).toBe(report.title);
   });
 });

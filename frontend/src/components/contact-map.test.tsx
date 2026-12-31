@@ -4,7 +4,7 @@ import type { PropsWithChildren } from 'react';
 import { ContactMap } from './contact-map';
 import { ContactPage } from './contact-page';
 import { Footer } from './footer';
-import type { Store } from '@/lib/types';
+import type { AboutSection, Store } from '@/lib/types';
 
 vi.mock('next/link', () => ({
   default: ({ children, href, ...props }: PropsWithChildren<{ href: string }>) => (
@@ -19,10 +19,26 @@ afterEach(() => {
 });
 
 const store = {
-  id: 'store', name: 'گالری زرین', logo: '', about: '', instagram: '', address: '', support_phone: '',
+  id: 'store', name: 'zarrin', logo: '', about: '', instagram: '', address: '', support_phone: '',
 } as Store;
 
 describe('contact location and footer trust slot', () => {
+  it('only renders active about sections selected for the footer', () => {
+    const aboutSection = (id: string, title: string): AboutSection => ({
+      id, type: 'text', label: title, is_active: true, sort_order: 0, created_at: '', updated_at: '',
+      config: { title, body: '', image_url: '', caption: '', members: [] },
+    });
+    render(<Footer store={store} aboutSections={[
+      aboutSection('page', 'فقط در صفحه درباره ما'),
+      { ...aboutSection('footer', 'داستان فروشگاه'), show_in_footer: true },
+      { ...aboutSection('hidden', 'بخش پنهان'), show_in_footer: true, is_active: false },
+    ]} />);
+
+    expect(screen.getByRole('heading', { name: 'داستان فروشگاه' })).toBeTruthy();
+    expect(screen.queryByText('فقط در صفحه درباره ما')).toBeNull();
+    expect(screen.queryByText('بخش پنهان')).toBeNull();
+  });
+
   it('shows the selected location and copies its share link', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -38,10 +54,21 @@ describe('contact location and footer trust slot', () => {
     expect(await screen.findByText('لینک نقشه کپی شد.')).toBeTruthy();
   });
 
-  it('provides the customer contact route and avoids an empty trust badge', () => {
-    render(<Footer store={store} />);
-    expect(screen.getByRole('link', { name: 'راه‌های ارتباطی' }).getAttribute('href')).toBe('/contact');
-    expect(screen.queryByText('نماد اعتماد الکترونیکی')).toBeNull();
+  it('shows the eNamad seal and verification link when configured', () => {
+    const { container, rerender } = render(<Footer store={store} />);
+    expect(screen.getByText('نماد اعتماد الکترونیکی')).toBeTruthy();
+    expect(container.querySelector('.street-footer-enamad')?.getAttribute('aria-label')).toBe('جایگاه نشان رسمی اینماد');
+
+    const enamadUrl = 'https://trustseal.enamad.ir/?id=123&Code=test-code';
+    rerender(<Footer store={{ ...store, enamad_url: enamadUrl }} />);
+
+    const seal = screen.getByRole('img', { name: 'استعلام اینماد' });
+    expect(seal.getAttribute('src')).toBe('https://trustseal.enamad.ir/logo.aspx?id=123&Code=test-code');
+    expect(seal.getAttribute('referrerpolicy')).toBe('origin');
+    expect(seal.getAttribute('code')).toBe('test-code');
+    const link = screen.getByRole('link', { name: 'استعلام اینماد' });
+    expect(link.getAttribute('href')).toBe(enamadUrl);
+    expect(link.getAttribute('referrerpolicy')).toBe('origin');
   });
 
   it('keeps the existing external map link for records without coordinates', () => {

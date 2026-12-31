@@ -1,7 +1,7 @@
 import { Breadcrumb } from '@/components/ui';
 import { InstallPageContent } from '@/components/install';
 
-export const metadata = { title: 'نصب برنامه زرین' };
+export const metadata = { title: 'نصب برنامه ZARRIN' };
 
 export default function InstallPage() {
   return (
@@ -9,11 +9,11 @@ export default function InstallPage() {
       <Breadcrumb current="نصب برنامه" />
       <header className="page-heading store-page-heading info-masthead">
         <div>
-          
-          <h1>نصب برنامهٔ گالری زرین</h1>
+          <span className="eyebrow">ZARRIN / INSTALL</span>
+          <h1>ZARRIN همیشه دم دستت</h1>
           <p>فروشگاه را روی صفحهٔ اصلی گوشی یا رایانه‌ات اضافه کن.</p>
         </div>
-        
+        <span className="page-heading-stamp" dir="ltr">ZARRIN<br />APP</span>
       </header>
       <InstallPageContent />
     </main>

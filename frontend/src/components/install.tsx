@@ -89,7 +89,7 @@ export function InstallPageContent() {
     setWorking(true);
     const result = await install();
     setWorking(false);
-    if (result === 'accepted') setMessage('درخواست نصب پذیرفته شد. پس از تکمیل، آیکون زرین روی دستگاه شما ظاهر می‌شود.');
+    if (result === 'accepted') setMessage('درخواست نصب پذیرفته شد. پس از تکمیل، آیکون ZARRIN روی دستگاه شما ظاهر می‌شود.');
     else if (result === 'dismissed') setMessage('نصب انجام نشد. هر زمان خواستید می‌توانید دوباره از منوی مرورگر اقدام کنید.');
     else {
       setShowManual(true);
@@ -101,14 +101,14 @@ export function InstallPageContent() {
     <div className="install-content">
       <section className="install-panel" aria-labelledby="install-title">
         <div className="install-preview">
-          <img src="/icons/zarrin-192.png" width="96" height="96" alt="آیکون برنامه زرین" />
-          <span>زرین</span>
+          <img src="/icons/zarrin-192.png" width="96" height="96" alt="آیکون برنامه ZARRIN" />
+          <span>ZARRIN</span>
           <small>فروشگاه در صفحهٔ اصلی شما</small>
         </div>
         <div className="install-panel-copy">
-          
+          <span className="eyebrow">ZARRIN / ON YOUR PHONE</span>
           <h2 id="install-title">یک لمس تا فروشگاه</h2>
-          <p>زرین را روی صفحهٔ اصلی دستگاهت اضافه کن تا هر بار مستقیم وارد فروشگاه شوی.</p>
+          <p>ZARRIN را روی صفحهٔ اصلی دستگاهت اضافه کن تا هر بار مستقیم وارد فروشگاه شوی.</p>
           <button className="btn install-button" type="button" onClick={onInstall} disabled={installed || working}>
             <Download size={19} />
             {installed ? 'برنامه نصب شده است' : working ? 'در حال بررسی نصب…' : 'نصب کردن'}

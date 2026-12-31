@@ -155,3 +155,19 @@ it('retries a failed track after a successful refresh without interrupting playb
   expect(player.getAttribute('src')).toBe(first.url);
   expect(play).toHaveBeenCalledTimes(3);
 });
+
+it('recovers the playlist when the browser reconnects without requiring a page change', async () => {
+  const fetcher = vi.fn()
+    .mockRejectedValueOnce(new TypeError('Offline'))
+    .mockResolvedValueOnce(new Response(JSON.stringify([first])));
+  vi.stubGlobal('fetch', fetcher);
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const { container } = render(<StoreMusic />);
+  const player = container.querySelector('audio')!;
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(player.hasAttribute('src')).toBe(false);
+
+  fireEvent(window, new Event('online'));
+  await waitFor(() => expect(player.getAttribute('src')).toBe(first.url));
+  expect(play).toHaveBeenCalledOnce();
+});

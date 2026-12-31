@@ -1,37 +1,42 @@
 """Public about/contact content and the administrator's contact-message inbox."""
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pymongo import ReturnDocument
 
 from .admin_lists import ListOptions, choice, listing, search
-from .database import db, now, public, public_product_filter
-from .schemas import AboutSectionInput, AboutSectionReorder, ContactMessageInput, ContactMessageStatusInput
+from .database import ADMIN_ACTIVITY, client, db, new_admin_activity, now, public
+from .media import validate_uploaded_images
+from .schemas import AboutSectionFooterInput, AboutSectionInput, AboutSectionReorder, ContactMessageInput, ContactMessageStatusInput
 from .security import admin_user, limit
 
 router = APIRouter(prefix='/api')
+ABOUT_IMAGE_ERROR = 'تصویر عمومی بخش درباره ما در کتابخانه رسانه پیدا نشد'
 
 
-def _about_sections(active_only=False):
+def _about_sections(*, active_only=False, footer=False):
     query = {'is_active': {'$ne': False}} if active_only else {}
+    if footer:
+        query['show_in_footer'] = True
     return list(db.about_sections.find(query).sort([('sort_order', 1), ('id', 1)]))
 
 
 def _about_statistics():
     return [
-        {'label': 'محصول فعال', 'value': db.products.count_documents(public_product_filter())},
+        {'label': 'محصول فعال', 'value': db.products.count_documents({'active': True})},
         {'label': 'دسته‌بندی فعال', 'value': db.categories.count_documents({'is_active': {'$ne': False}})},
         {'label': 'سفارش ارسال‌شده', 'value': db.orders.count_documents({'status': {'$in': ['shipped', 'delivered']}})},
     ]
 
 
 @router.get('/about')
-def public_about():
-    sections = []
-    for row in _about_sections(active_only=True):
-        item = public(row)
-        if item.get('type') == 'statistics':
-            item.setdefault('config', {})['values'] = _about_statistics()
-        sections.append(item)
+def public_about(footer: bool = False):
+    sections = [public(row) for row in _about_sections(active_only=True, footer=footer)]
+    statistics = [section for section in sections if section.get('type') == 'statistics']
+    if statistics:
+        values = _about_statistics()
+        for section in statistics:
+            section.setdefault('config', {})['values'] = values
     return {'sections': sections}
 
 
@@ -43,7 +48,7 @@ def public_contact():
     hours = [line.strip() for line in (settings.get('working_hours') or '').splitlines() if line.strip()]
     return {
         'contact_info': {
-            'heading': settings.get('contact_heading') or 'ارتباط با گالری زرین',
+            'heading': settings.get('contact_heading') or 'ارتباط با zarrin',
             'intro': settings.get('contact_intro') or '',
             'address': settings.get('address') or '',
             'phones': [phone] if phone else [],
@@ -62,15 +67,16 @@ def public_contact():
 
 
 @router.post('/contact', status_code=201)
-def submit_contact_message(data: ContactMessageInput):
-    # Key by the supplied reply address so users behind a shared Next/proxy IP
-    # do not consume one another's allowance.
+def submit_contact_message(data: ContactMessageInput, request: Request):
+    # Keep a wider allowance for shared IPs while limiting submissions across reply addresses.
+    limit('public-contact-ip:' + request.client.host, 30, 3600)
     limit('public-contact:' + (data.email or data.phone), 5, 3600)
     stamp = now()
     message = {
         'id': str(uuid4()), 'name': data.name, 'email': data.email or '', 'phone': data.phone or '',
         'subject': data.subject or '', 'message': data.message, 'status': 'new', 'admin_note': '',
-        'created_at': stamp, 'updated_at': stamp,
+        'created_at': stamp, 'updated_at': stamp, 'revision': 0,
+        ADMIN_ACTIVITY: new_admin_activity(),
     }
     db.contact_messages.insert_one(message)
     return {'id': message['id'], 'status': message['status'], 'created_at': stamp}
@@ -84,6 +90,10 @@ def _about_label(data: AboutSectionInput):
     }[data.type]
 
 
+def _about_image_urls(config):
+    return {config.get('image_url'), *(member.get('image_url') for member in config.get('members') or [])}
+
+
 @router.get('/admin/about/sections')
 def admin_about_sections(user=Depends(admin_user)):
     return [public(row) for row in _about_sections()]
@@ -91,13 +101,20 @@ def admin_about_sections(user=Depends(admin_user)):
 
 @router.post('/admin/about/sections', status_code=201)
 def create_about_section(data: AboutSectionInput, user=Depends(admin_user)):
+    config = data.config.model_dump()
+    last = db.about_sections.find_one({'sort_order': {'$type': 'number'}}, {'sort_order': 1}, sort=[('sort_order', -1)]) or {}
     timestamp = now().isoformat()
     row = {
         'id': str(uuid4()), 'type': data.type, 'label': _about_label(data), 'is_active': data.is_active,
-        'sort_order': db.about_sections.count_documents({}), 'config': data.config.model_dump(),
+        'sort_order': last.get('sort_order', -1) + 1, 'config': config,
         'created_at': timestamp, 'updated_at': timestamp,
     }
-    db.about_sections.insert_one(row)
+    def commit(session):
+        validate_uploaded_images(_about_image_urls(config), ABOUT_IMAGE_ERROR, session=session)
+        db.about_sections.insert_one(row, session=session)
+
+    with client.start_session() as session:
+        session.with_transaction(commit)
     return public(row)
 
 
@@ -115,14 +132,24 @@ def reorder_about_sections(data: AboutSectionReorder, user=Depends(admin_user)):
 
 @router.put('/admin/about/sections/{section_id}')
 def update_about_section(section_id: str, data: AboutSectionInput, user=Depends(admin_user)):
-    if not db.about_sections.find_one({'id': section_id}):
-        raise HTTPException(404, 'بخش درباره ما پیدا نشد')
+    config = data.config.model_dump()
     updates = {
         'type': data.type, 'label': _about_label(data), 'is_active': data.is_active,
-        'config': data.config.model_dump(), 'updated_at': now().isoformat(),
+        'config': config, 'updated_at': now().isoformat(),
     }
-    db.about_sections.update_one({'id': section_id}, {'$set': updates})
-    return public(db.about_sections.find_one({'id': section_id}))
+    def commit(session):
+        current = db.about_sections.find_one({'id': section_id}, session=session)
+        if not current:
+            raise HTTPException(404, 'بخش درباره ما پیدا نشد')
+        validate_uploaded_images(
+            _about_image_urls(config) - _about_image_urls(current.get('config') or {}), ABOUT_IMAGE_ERROR, session=session,
+        )
+        return public(db.about_sections.find_one_and_update(
+            {'id': section_id}, {'$set': updates}, return_document=ReturnDocument.AFTER, session=session,
+        ))
+
+    with client.start_session() as session:
+        return session.with_transaction(commit)
 
 
 @router.delete('/admin/about/sections/{section_id}')
@@ -131,6 +158,18 @@ def delete_about_section(section_id: str, user=Depends(admin_user)):
     if not result.deleted_count:
         raise HTTPException(404, 'بخش درباره ما پیدا نشد')
     return {'ok': True}
+
+
+@router.patch('/admin/about/sections/{section_id}/footer')
+def update_about_section_footer(section_id: str, data: AboutSectionFooterInput, user=Depends(admin_user)):
+    updated = db.about_sections.find_one_and_update(
+        {'id': section_id},
+        {'$set': {'show_in_footer': data.show_in_footer, 'updated_at': now().isoformat()}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not updated:
+        raise HTTPException(404, 'بخش درباره ما پیدا نشد')
+    return public(updated)
 
 
 @router.get('/admin/contact-messages')
@@ -142,7 +181,7 @@ def admin_contact_messages(status: str = '', options: ListOptions = Depends(), u
     return listing(
         db.contact_messages, query, options,
         sorts={'newest': ('created_at', -1), 'oldest': ('created_at', 1), 'status': ('status', 1), 'name': ('name', 1)},
-        default='newest',
+        default='newest', admin_id=user['id'],
     )
 
 
@@ -151,17 +190,27 @@ def admin_contact_message(message_id: str, user=Depends(admin_user)):
     message = db.contact_messages.find_one({'id': message_id})
     if not message:
         raise HTTPException(404, 'پیام پیدا نشد')
-    return public(message)
+    return public(message, admin_id=user['id'])
 
 
 @router.patch('/admin/contact-messages/{message_id}')
 def update_contact_message(message_id: str, data: ContactMessageStatusInput, user=Depends(admin_user)):
-    if not db.contact_messages.find_one({'id': message_id}):
+    query = {'id': message_id}
+    if data.revision == 0:
+        query['$or'] = [{'revision': 0}, {'revision': {'$exists': False}}]
+    elif data.revision is not None:
+        query['revision'] = data.revision
+    updated = db.contact_messages.find_one_and_update(
+        query,
+        {'$set': {'status': data.status, 'admin_note': data.admin_note, 'updated_at': now()},
+         '$inc': {'revision': 1}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if updated:
+        return public(updated, admin_id=user['id'])
+    if not db.contact_messages.find_one({'id': message_id}, {'_id': 1}):
         raise HTTPException(404, 'پیام پیدا نشد')
-    db.contact_messages.update_one({'id': message_id}, {'$set': {
-        'status': data.status, 'admin_note': data.admin_note, 'updated_at': now(),
-    }})
-    return public(db.contact_messages.find_one({'id': message_id}))
+    raise HTTPException(409, 'وضعیت یا یادداشت پیام تغییر کرده است. آخرین نسخه را دریافت کنید.')
 
 
 @router.delete('/admin/contact-messages/{message_id}')

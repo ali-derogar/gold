@@ -11,9 +11,11 @@ import { JalaliDateTime } from '@/components/jalali-date';
 import { MoneyInput } from '@/components/money-input';
 import { useStore } from '@/components/providers';
 import { api } from '@/lib/api';
+import { isISODate } from '@/lib/jalali';
 import { date, money, type Coupon } from '@/lib/types';
 import { Pencil, Plus, X } from 'lucide-react';
 import { useState } from 'react';
+import { AdminStatusBadge, type AdminStatusTone } from '../status-badge';
 
 export const couponStates = {
   usable: 'قابل‌استفاده',
@@ -21,6 +23,36 @@ export const couponStates = {
   expired: 'منقضی',
   exhausted: 'ظرفیت تکمیل',
 };
+const couponStatusTones: Record<keyof typeof couponStates, AdminStatusTone> = {
+  usable: 'success', inactive: 'neutral', expired: 'neutral', exhausted: 'warning',
+};
+
+function CouponStatus({ coupon }: { coupon: Coupon }) {
+  const status = coupon.effective_status ?? (coupon.active ? 'usable' : 'inactive');
+  return <AdminStatusBadge label={couponStates[status]} tone={couponStatusTones[status]} />;
+}
+
+function couponExpiry(value: string | null) {
+  if (typeof value !== 'string') return null;
+  const iso = value.trim().replace(' ', 'T');
+  if (!isISODate(iso.slice(0, 10))) return null;
+  // Older coupons without a timezone are interpreted as UTC at checkout.
+  const expiry = new Date(iso.length === 10 || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : iso + 'Z');
+  return Number.isFinite(expiry.getTime()) ? expiry : null;
+}
+
+function CouponExpiry({ value }: { value: Coupon['expires_at'] }) {
+  if (!value) return 'بدون انقضا';
+  const expiry = couponExpiry(value);
+  if (!expiry) return <span className="muted">تاریخ انقضا نامعتبر است</span>;
+  return <>
+    {date(expiry.toISOString())}
+    <small className="muted">
+      {expiry.toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tehran' })} ایران
+    </small>
+  </>;
+}
+
 type CouponDraft = Omit<Coupon, 'min_total' | 'max_discount'> & {
   min_total: string;
   max_discount: string;
@@ -33,12 +65,14 @@ export function AdminCoupons() {
   const [edit, setEdit] = useState<CouponDraft | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  const invalidExpiry = Boolean(edit?.expires_at && !couponExpiry(edit.expires_at));
   const open = (c: Coupon) => {
     setError('');
     setEdit({
       ...c,
       min_total: String(c.min_total ?? ''),
       max_discount: String(c.max_discount ?? ''),
+      expires_at: couponExpiry(c.expires_at)?.toISOString() ?? (c.expires_at || null),
     });
   };
   return (
@@ -112,31 +146,9 @@ export function AdminCoupons() {
                           {money(Math.max(0, c.usage_limit - c.used))} باقی‌مانده
                         </small>
                       </td>
+                      <td><CouponExpiry value={c.expires_at} /></td>
                       <td>
-                        {c.expires_at ? (
-                          <>
-                            {date(c.expires_at)}
-                            <small className="muted">
-                              {new Date(c.expires_at).toLocaleTimeString('fa-IR', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                timeZone: 'Asia/Tehran',
-                              })}{' '}
-                              ایران
-                            </small>
-                          </>
-                        ) : (
-                          'بدون انقضا'
-                        )}
-                      </td>
-                      <td>
-                        <span
-                          className={
-                            'admin-badge ' + (c.effective_status !== 'usable' ? 'inactive' : '')
-                          }
-                        >
-                          {couponStates[c.effective_status || 'usable']}
-                        </span>
+                        <CouponStatus coupon={c} />
                       </td>
                       <td>
                         <button
@@ -162,7 +174,7 @@ export function AdminCoupons() {
             onSubmit={async (e) => {
               e.preventDefault();
               const submittedForm = e.currentTarget;
-              if (busy) return;
+              if (busy || invalidExpiry) return;
               setBusy(true);
               setError('');
               try {
@@ -202,7 +214,7 @@ export function AdminCoupons() {
                   <input
                     dir="ltr"
                     required
-                    pattern="[A-Za-z0-9_-]{3,30}"
+                    pattern="[A-Za-z0-9_\-]{3,30}"
                     value={edit.code}
                     readOnly={edit.used > 0}
                     onChange={(e) => setEdit({ ...edit, code: e.target.value.toUpperCase() })}
@@ -251,9 +263,13 @@ export function AdminCoupons() {
                 </label>
                 <JalaliDateTime
                   label="انقضا (اختیاری)"
-                  value={edit.expires_at}
+                  value={invalidExpiry ? null : edit.expires_at}
                   onChange={(expires_at) => setEdit({ ...edit, expires_at })}
                 />
+                {invalidExpiry && <div className="error-inline" role="alert">
+                  <p>تاریخ انقضای ذخیره‌شده معتبر نیست. تاریخ جدیدی انتخاب کنید یا انقضا را بردارید.</p>
+                  <button type="button" className="btn outline small" data-draft-change onClick={() => setEdit({ ...edit, expires_at: null })}>حذف تاریخ انقضا</button>
+                </div>}
                 <label className="inline-check">
                   <input
                     type="checkbox"
@@ -268,7 +284,7 @@ export function AdminCoupons() {
                   {error}
                 </p>
               )}
-              <button className="btn" disabled={busy}>
+              <button className="btn" disabled={busy || invalidExpiry}>
                 {busy ? 'در حال ذخیره…' : 'ذخیره کد'}
               </button>
             </fieldset>

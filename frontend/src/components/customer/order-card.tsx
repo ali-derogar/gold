@@ -1,5 +1,6 @@
 'use client';
-import { cartLineKey, orderItemImage } from '@/lib/cart';
+import { orderLineKey } from '@/lib/cart';
+import { fallbackToPlaceholder } from '@/lib/image-fallback';
 import type { Order } from '@/lib/types';
 import { date, money, statuses } from '@/lib/types';
 import { ArrowLeft } from 'lucide-react';
@@ -20,7 +21,7 @@ export function OrderCard({ order }: { order: Order }) {
       <div className="order-card-body">
         <div className="order-mini-items" aria-label={`${money(order.items.length)} قلم محصول`}>
           {order.items.slice(0, 5).map((l) => (
-            <img key={cartLineKey(l)} src={orderItemImage(l)} alt={l.name} />
+            <img key={orderLineKey(l)} src={l.image || '/placeholder.svg'} alt={l.name} onError={fallbackToPlaceholder} />
           ))}
           {order.items.length > 5 && (
             <span className="order-items-more">+{money(order.items.length - 5)}</span>

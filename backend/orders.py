@@ -1,17 +1,21 @@
 """Cart, order, and payment HTTP endpoints."""
 
-from datetime import timedelta
-import re
 import secrets
-import httpx
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse
+
 from .admin_lists import search
 from .commerce import quote, checkout, cancel_order, require_payable_order, settle_payment
 from .config import get_settings
 from .database import db, now, public
-from .payments import verify_gateway_payment
-from .schemas import QuoteInput, CheckoutInput
+from .payments import (
+    claim_gateway_verification,
+    gateway_payment_url,
+    request_gateway_payment,
+    run_gateway_check,
+)
+from .schemas import CheckoutInput, CheckoutKey, QuoteInput
 from .security import current_user, limit
 
 config = get_settings()
@@ -109,6 +113,11 @@ def order_page(query, page, limit_):
     }
 
 
+@router.get("/api/orders/checkout/{key}")
+def lookup_checkout(key: CheckoutKey, user=Depends(current_user)):
+    return public(db.orders.find_one({"user_id": user["id"], "idempotency_key": key}))
+
+
 @router.get("/api/orders/{order_id}")
 def get_order(order_id: str, user=Depends(current_user)):
     order = db.orders.find_one({"id": order_id, "user_id": user["id"]})
@@ -120,17 +129,20 @@ def get_order(order_id: str, user=Depends(current_user)):
 @router.post("/api/orders/{order_id}/cancel")
 def cancel(order_id: str, user=Depends(current_user)):
     order = db.orders.find_one({"id": order_id, "user_id": user["id"]})
-    if (
-        order
-        and order["status"] == "pending"
-        and order.get("payment", {})
-        and order["payment"]["provider"] == "zarinpal"
-        and not order["payment"].get("retryable")
-    ):
-        check_payment(order)
-    if not cancel_order(order_id, user["id"]):
+    if not order or not cancel_order_after_payment_check(order, user_id=user["id"]):
         raise HTTPException(409, "این سفارش قابل لغو نیست")
     return {"ok": True}
+
+
+def cancel_order_after_payment_check(order, *, user_id=None):
+    payment = order.get("payment") or {}
+    if (
+        order["status"] == "pending"
+        and payment.get("provider") == "zarinpal"
+        and not payment.get("retryable")
+    ):
+        check_payment(order)
+    return cancel_order(order["id"], user_id=user_id)
 
 
 @router.post("/api/orders/{order_id}/pay")
@@ -141,15 +153,20 @@ def pay(order_id: str, user=Depends(current_user)):
     if order["status"] != "pending" or order["expires_at"] <= now():
         raise HTTPException(409, "این سفارش قابل پرداخت نیست")
     require_payable_order(order, user)
-    if order.get("payment") and not order["payment"].get("retryable"):
-        return {"url": order["payment"]["url"]}
+    provider = config.payment_provider
+    previous = order.get("payment")
+    if previous and not previous.get("retryable"):
+        if previous["provider"] == "zarinpal":
+            return {"url": gateway_payment_url(previous)}
+        if provider == "development":
+            return {"url": previous["url"]}
     claim = (
         {
             "id": order_id,
             "status": "pending",
-            "payment.authority": order["payment"]["authority"],
+            "payment.authority": previous["authority"],
         }
-        if order.get("payment")
+        if previous
         else {"id": order_id, "status": "pending", "payment": None}
     )
     started_at = now()
@@ -160,60 +177,21 @@ def pay(order_id: str, user=Depends(current_user)):
         raise HTTPException(409, "پرداخت در حال آماده‌سازی است")
     owned_claim = {"id": order_id, "status": "starting", "payment_started_at": started_at}
     try:
-        if config.payment_provider == "development":
-            authority = "DEV-" + secrets.token_hex(16)
-            url = f"/payment/{order_id}"
+        payment = {"provider": provider, "sandbox": config.zarinpal_sandbox}
+        if provider == "development":
+            payment["authority"] = "DEV-" + secrets.token_hex(16)
+            payment["url"] = f"/payment/{order_id}"
         else:
-            host = (
-                "sandbox.zarinpal.com"
-                if config.zarinpal_sandbox
-                else "payment.zarinpal.com"
-            )
-            r = httpx.post(
-                f"https://{host}/pg/v4/payment/request.json",
-                json={
-                    "merchant_id": config.zarinpal_merchant_id,
-                    "amount": order["total"] * 10,
-                    "currency": "IRR",
-                    "callback_url": config.api_public_url
-                    + f"/api/payments/callback/{order_id}",
-                    "description": "سفارش " + order["number"],
-                    "metadata": {"mobile": user["phone"]},
-                },
-                timeout=20,
-            )
-            r.raise_for_status()
-            data = r.json().get("data") or {}
-            if (
-                data.get("code") != 100
-                or not isinstance(data.get("authority"), str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", data["authority"])
-            ):
-                raise ValueError("Gateway rejected request")
-            authority = data["authority"]
-            payment_host = (
-                "sandbox.zarinpal.com"
-                if config.zarinpal_sandbox
-                else "www.zarinpal.com"
-            )
-            url = f"https://{payment_host}/pg/StartPay/{authority}"
+            payment["authority"] = request_gateway_payment(order, payment["sandbox"])
+            payment["url"] = gateway_payment_url(payment)
         saved = db.orders.update_one(
             owned_claim,
-            {
-                "$set": {
-                    "status": "pending",
-                    "payment": {
-                        "authority": authority,
-                        "url": url,
-                        "provider": config.payment_provider,
-                        "sandbox": config.zarinpal_sandbox,
-                    },
-                }
-            },
+            {"$set": {"status": "pending", "payment": payment},
+             "$unset": {"verification_started": "", "verification_error": ""}},
         )
         if not saved.modified_count:
             raise ValueError("Order changed while payment was created")
-        return {"url": url}
+        return {"url": payment["url"]}
     except Exception:
         db.orders.update_one(
             owned_claim, {"$set": {"status": "pending"}}
@@ -233,7 +211,7 @@ def payment_callback(order_id: str, Authority: str = "", Status: str = ""):
         return RedirectResponse(target, 303)
     if order["status"] in ["cancelled", "expired"]:
         return RedirectResponse(target, 303)
-    result = check_payment(order)
+    result = check_payment(order, inquiry_only=Status != "OK")
     return RedirectResponse(
         target
         + "?payment="
@@ -246,43 +224,24 @@ def payment_callback(order_id: str, Authority: str = "", Status: str = ""):
     )
 
 
-def check_payment(order):
+def check_payment(order, *, inquiry_only=False):
     payment = order["payment"]
     if order["status"] == "pending" and payment.get("retryable"):
         if order["expires_at"] <= now():
             cancel_order(order["id"], expired=True)
         return "failed"
 
-    identity = {"id": order["id"], "payment.authority": payment["authority"]}
-    claimed = db.orders.update_one(
-        {
-            **identity,
-            "status": "pending",
-            "payment.retryable": {"$ne": True},
-        },
-        {"$set": {"status": "verifying", "verification_started": now()}},
-    )
-    if not claimed.modified_count:
-        # A crashed verifier can be retried while its inventory remains reserved.
-        claimed = db.orders.update_one(
-            {
-                **identity,
-                "status": "verifying",
-                "verification_started": {"$lt": now() - timedelta(minutes=1)},
-            },
-            {"$set": {"verification_started": now()}},
-        )
-        if not claimed.modified_count:
-            return "pending"
+    claimed = claim_gateway_verification(order)
+    if not claimed:
+        return "pending"
     try:
-        successful = verify_gateway_payment(order)
-        if not successful:
-            if order["expires_at"] <= now():
-                cancel_order(order["id"], expired=True)
-            return "failed"
+        if run_gateway_check(claimed, inquiry_only=inquiry_only):
+            return "paid"
+        if claimed["expires_at"] <= now():
+            cancel_order(claimed["id"], expired=True)
+        return "failed"
     except Exception:
         return "pending"
-    return "paid"
 
 
 @router.post("/api/orders/{order_id}/verify-payment")

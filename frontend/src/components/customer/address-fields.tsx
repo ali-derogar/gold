@@ -1,6 +1,6 @@
 'use client';
 import type { Address } from '@/lib/types';
-import { digits } from '@/lib/types';
+import { digits, normalizeMobile } from '@/lib/types';
 
 export const emptyAddress: Address = {
   name: '',
@@ -24,7 +24,7 @@ export function AddressFields({
       {(
         [
           { key: 'name', label: 'نام و نام خانوادگی', auto: 'name' },
-          { key: 'phone', label: 'شماره موبایل گیرنده', auto: 'tel', pattern: '09[0-9]{9}' },
+          { key: 'phone', label: 'شماره موبایل گیرنده', auto: 'tel', pattern: '09[0-9]{9}', normalize: normalizeMobile },
           { key: 'province', label: 'استان', auto: 'address-level1' },
           { key: 'city', label: 'شهر', auto: 'address-level2' },
           { key: 'address', label: 'آدرس کامل، پلاک و واحد', auto: 'street-address', wide: true },
@@ -33,6 +33,7 @@ export function AddressFields({
             label: 'کد پستی ۱۰ رقمی',
             auto: 'postal-code',
             pattern: '[0-9]{10}',
+            normalize: digits,
           },
         ] as const
       ).map((field) => (
@@ -45,8 +46,8 @@ export function AddressFields({
             onChange={(e) =>
               onChange({
                 ...value,
-                [field.key]: ['phone', 'postal_code'].includes(field.key)
-                  ? digits(e.target.value)
+                [field.key]: 'normalize' in field
+                  ? field.normalize(e.target.value)
                   : e.target.value,
               })
             }

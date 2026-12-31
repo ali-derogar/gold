@@ -292,6 +292,6 @@ if __name__ == "__main__":
     collect(
         path,
         Path("/host-proc"),
-        Path("/host-root"),
+        Path(path).parent,
         Containers(os.environ.get("MONITOR_PROJECT", "zarrin")),
     )

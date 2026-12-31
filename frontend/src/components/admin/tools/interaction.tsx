@@ -7,7 +7,7 @@ import { useEffect } from 'react';
 export function AdminInteraction() {
   const path = usePathname();
   useEffect(() => {
-    const root = document.querySelector('.admin-shell');
+    const root = document.querySelector<HTMLElement>('.admin-shell');
     if (!root) return;
     const drafts = new Set<HTMLFormElement>();
     const message = 'تغییرات ذخیره نشده‌اند. از این بخش خارج می‌شوید؟';
@@ -49,6 +49,7 @@ export function AdminInteraction() {
         button?.matches('[data-discard-draft]') ||
         (a &&
           a.target !== '_blank' &&
+          !a.hasAttribute('download') &&
           a.getAttribute('href')?.startsWith('/') &&
           !a.getAttribute('href')?.includes('#'));
       if (leaving && pending()) {
@@ -61,6 +62,13 @@ export function AdminInteraction() {
       }
     };
     const submitting = new WeakSet<HTMLFormElement>();
+    const auxiliaryKey = (e: KeyboardEvent) => {
+      const field = e.target;
+      if (e.key === 'Enter' && !e.isComposing && field instanceof HTMLInputElement && field.form &&
+          ['text', 'search', 'number', 'email', 'tel', 'url'].includes(field.type) && field.closest('[data-admin-auxiliary]')) {
+        e.preventDefault();
+      }
+    };
     const submit = (e: Event) => {
       const form = e.target as HTMLFormElement;
       if (submitting.has(form)) {
@@ -75,17 +83,20 @@ export function AdminInteraction() {
       const form = (e.target as HTMLElement).closest('form');
       if (form) drafts.delete(form);
     };
+    const fieldErrors = new WeakMap<HTMLElement, HTMLElement>();
     const invalid = (e: Event) => {
       const field = e.target as HTMLInputElement,
         parent = field.parentElement;
       field.setAttribute('aria-invalid', 'true');
       if (!parent) return;
-      let note = parent.querySelector<HTMLElement>('.field-error');
+      let note = fieldErrors.get(field);
       if (!note) {
         note = document.createElement('small');
         note.className = 'field-error';
         note.id = 'field-error-' + createClientId();
+        note.setAttribute('aria-hidden', 'true');
         parent.append(note);
+        fieldErrors.set(field, note);
       }
       const validity = field.validity;
       note.textContent = validity.valueMissing
@@ -105,25 +116,20 @@ export function AdminInteraction() {
     };
     const corrected = (e: Event) => {
       const field = e.target as HTMLInputElement;
-      if (field.validity?.valid) {
-        field.removeAttribute('aria-invalid');
-        const note = field.parentElement?.querySelector('.field-error');
-        if (note) {
-          field.setAttribute(
-            'aria-describedby',
-            (field.getAttribute('aria-describedby') || '')
-              .split(' ')
-              .filter((id) => id !== note.id)
-              .join(' '),
-          );
-          note.remove();
-        }
-      }
+      const note = fieldErrors.get(field);
+      if (!note || !field.validity.valid) return;
+      field.removeAttribute('aria-invalid');
+      const description = (field.getAttribute('aria-describedby') || '').split(' ').filter((id) => id && id !== note.id);
+      if (description.length) field.setAttribute('aria-describedby', description.join(' '));
+      else field.removeAttribute('aria-describedby');
+      note.remove();
+      fieldErrors.delete(field);
     };
     root.addEventListener('submit', submit, true);
     root.addEventListener('input', mark);
     root.addEventListener('change', mark);
     root.addEventListener('click', click, true);
+    root.addEventListener('keydown', auxiliaryKey);
     root.addEventListener('admin:saved', saved);
     root.addEventListener('admin:changed', mark);
     root.addEventListener('input', corrected);
@@ -131,13 +137,16 @@ export function AdminInteraction() {
     window.addEventListener('beforeunload', unload);
     const navigation = (window as unknown as { navigation?: EventTarget }).navigation;
     const navigate = (event: Event) => {
-      const destination = (event as Event & { destination?: { url: string } }).destination;
-      if (!destination || !event.cancelable || !pending()) return;
+      const { destination, downloadRequest } = event as Event & {
+        destination?: { url: string };
+        downloadRequest?: string | null;
+      };
+      if (!destination || typeof downloadRequest === 'string' || !event.cancelable || !pending()) return;
       const next = new URL(destination.url),
         current = new URL(window.location.href);
       if (
         next.pathname !== current.pathname ||
-        next.searchParams.get('ticket') !== current.searchParams.get('ticket')
+        ['ticket', 'message'].some((key) => next.searchParams.get(key) !== current.searchParams.get(key))
       ) {
         if (!window.confirm(message)) event.preventDefault();
         else drafts.clear();
@@ -150,6 +159,7 @@ export function AdminInteraction() {
       root.removeEventListener('input', mark);
       root.removeEventListener('change', mark);
       root.removeEventListener('click', click, true);
+      root.removeEventListener('keydown', auxiliaryKey);
       root.removeEventListener('admin:saved', saved);
       root.removeEventListener('admin:changed', mark);
       root.removeEventListener('input', corrected);
@@ -254,7 +264,6 @@ export function AdminInteraction() {
   return null;
 }
 
-export function markAdminDraft() {
-  const forms = document.querySelectorAll<HTMLFormElement>('.admin-shell form');
-  forms[forms.length - 1]?.dispatchEvent(new Event('admin:changed', { bubbles: true }));
+export function markAdminDraft(field?: HTMLElement | null) {
+  field?.closest('form')?.dispatchEvent(new Event('admin:changed', { bubbles: true }));
 }

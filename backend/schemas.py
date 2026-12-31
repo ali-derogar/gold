@@ -1,9 +1,18 @@
 import re
-from typing import Literal
-from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
+from html.parser import HTMLParser
+from typing import Annotated, Literal
+from urllib.parse import parse_qsl, urlencode
+from pydantic import AliasChoices, BaseModel, Field, StringConstraints, field_validator, model_validator
 from .identity import normalize_email, normalize_username
 
 _DIGIT_TRANSLATION = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
+MAX_PRICE = 1_000_000_000
+MAX_STORED_INTEGER = 2**63 - 1
+
+
+def normalize_mobile(value: str) -> str:
+    compact = re.sub(r'[\s-]+', '', value.translate(_DIGIT_TRANSLATION))
+    return '0' + compact[3:] if compact.startswith('+98') else compact
 
 
 class Phone(BaseModel):
@@ -12,8 +21,7 @@ class Phone(BaseModel):
     @field_validator('phone')
     @classmethod
     def normalize_phone(cls, v):
-        v = v.translate(_DIGIT_TRANSLATION).replace(' ', '').replace('-', '')
-        if v.startswith('+98'): v = '0' + v[3:]
+        v = normalize_mobile(v)
         if not re.fullmatch(r'09[0-9]{9}', v): raise ValueError('شماره موبایل معتبر نیست')
         return v
 
@@ -85,8 +93,32 @@ class PasswordResetInput(BaseModel):
         return value.translate(_DIGIT_TRANSLATION).strip() if isinstance(value, str) else value
 
 
-MAX_UNIT_STOCK = 100000
+MAX_VARIANT_STOCK = 100000
+
+
 _PRODUCT_IMAGE_RE = re.compile(r'/(?:media/[a-zA-Z0-9_.-]+|api/media/[a-f0-9-]+/content)')
+_PRODUCT_MODEL_RE = re.compile(r'/api/media/[a-f0-9-]+/content')
+
+
+class Variant(BaseModel):
+    id: str = Field(min_length=1, max_length=80, pattern=r'^[\w-]+$')
+    size: str = Field(default='', max_length=60)
+    weight_mg: int = Field(strict=True, gt=0, le=100_000_000)
+    karat: int = Field(strict=True, ge=1, le=24)
+    price: int = Field(strict=True, gt=0, le=MAX_PRICE)
+    compare_price: int = Field(default=0, strict=True, ge=0, le=MAX_PRICE)
+    stock: int = Field(strict=True, ge=0, le=MAX_VARIANT_STOCK)
+
+    @field_validator('size', mode='before')
+    @classmethod
+    def trim_size(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode='after')
+    def valid_variant_prices(self):
+        if self.compare_price and self.compare_price <= self.price:
+            raise ValueError('قیمت پیش از تخفیف باید از قیمت فروش بیشتر باشد')
+        return self
 
 
 class ProductInput(BaseModel):
@@ -95,30 +127,73 @@ class ProductInput(BaseModel):
     slug: str = Field(min_length=2, max_length=200, pattern=r'^[\w-]+$')
     sku: str = Field(min_length=1, max_length=80)
     category_id: str = Field(min_length=1, max_length=80)
-    price: int = Field(strict=True, gt=0, le=1000000000)
-    compare_price: int = Field(default=0, strict=True, ge=0, le=1000000000)
-    stock: int = Field(strict=True, ge=0, le=MAX_UNIT_STOCK)
-    weight_mg: int = Field(strict=True, gt=0, le=100000000)
-    karat: int = Field(strict=True, ge=1, le=24)
-    size: str = Field(default='', max_length=100)
     images: list[str] = Field(default_factory=list, max_length=12)
     description: str = Field(default='', max_length=20000)
     size_guide: str = Field(default='', max_length=5000)
+    variants: list[Variant] = Field(min_length=1, max_length=200)
     active: bool = True
     featured: bool = False
 
     @field_validator('images')
     @classmethod
-    def safe_images(cls, values):
-        if any(not _PRODUCT_IMAGE_RE.fullmatch(value) for value in values):
+    def safe_images(cls, v):
+        if any(not _PRODUCT_IMAGE_RE.fullmatch(x) for x in v):
             raise ValueError('از کتابخانه رسانه تصویر انتخاب کنید')
-        return values
+        return v
 
     @model_validator(mode='after')
-    def validate_pricing(self):
-        if self.compare_price and self.compare_price <= self.price:
-            raise ValueError('قیمت قبل از تخفیف باید بیشتر از قیمت هر قطعه باشد')
+    def valid_variants(self):
+        if len(set(x.id for x in self.variants)) != len(self.variants): raise ValueError('شناسه تنوع باید یکتا باشد')
+        if len(set((x.size.casefold(), x.weight_mg, x.karat) for x in self.variants)) != len(self.variants):
+            raise ValueError('ترکیب سایز، وزن و عیار باید یکتا باشد')
         return self
+
+
+BulkProductId = Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class BulkProductChanges(BaseModel):
+    model_config = {'extra': 'forbid'}
+    category_id: str | None = Field(default=None, min_length=1, max_length=80)
+    active: bool | None = Field(default=None, strict=True)
+
+    @model_validator(mode='after')
+    def require_changes(self):
+        if not self.model_dump(exclude_none=True):
+            raise ValueError('حداقل یک تغییر را مشخص کنید')
+        return self
+
+
+class BulkProductPreview(BaseModel):
+    product_ids: list[BulkProductId] = Field(min_length=1, max_length=500)
+    changes: BulkProductChanges
+
+    @field_validator('product_ids')
+    @classmethod
+    def unique_products(cls, ids):
+        if len(set(ids)) != len(ids):
+            raise ValueError('محصول تکراری در انتخاب وجود دارد')
+        return ids
+
+
+class BulkProductTarget(BaseModel):
+    id: BulkProductId
+    revision: int | None = Field(ge=0, le=MAX_STORED_INTEGER - 1, strict=True)
+
+
+class BulkProductSelection(BaseModel):
+    products: list[BulkProductTarget] = Field(min_length=1, max_length=500)
+
+    @field_validator('products')
+    @classmethod
+    def unique_products(cls, products):
+        if len({product.id for product in products}) != len(products):
+            raise ValueError('محصول تکراری در انتخاب وجود دارد')
+        return products
+
+
+class BulkProductUpdate(BulkProductSelection):
+    changes: BulkProductChanges
 
 
 _CATEGORY_SLUG_RE = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
@@ -217,7 +292,12 @@ class Address(BaseModel):
     def trim_text(cls,value):
         return value.strip() if isinstance(value,str) else value
 
-    @field_validator('phone', 'postal_code', mode='before')
+    @field_validator('phone', mode='before')
+    @classmethod
+    def normalize_phone(cls, value):
+        return normalize_mobile(str(value))
+
+    @field_validator('postal_code', mode='before')
     @classmethod
     def normalize_digits(cls, value):
         return str(value).translate(_DIGIT_TRANSLATION).strip()
@@ -225,9 +305,9 @@ class Address(BaseModel):
 
 class CartItem(BaseModel):
     model_config = {'extra': 'forbid'}
-
     product_id: str = Field(min_length=1, max_length=80)
-    quantity: int = Field(strict=True, ge=1, le=MAX_UNIT_STOCK)
+    variant_id: str = Field(min_length=1, max_length=80)
+    quantity: int = Field(strict=True, ge=1, le=MAX_VARIANT_STOCK)
 
 
 class QuoteInput(BaseModel):
@@ -235,20 +315,23 @@ class QuoteInput(BaseModel):
     coupon: str = Field(default='', max_length=50)
 
 
+CheckoutKey = Annotated[str, StringConstraints(min_length=16, max_length=80, pattern=r'^[\w-]+$')]
+
+
 class CheckoutInput(QuoteInput):
     address: Address
     note: str = Field(default='', max_length=1000)
-    idempotency_key: str = Field(min_length=16, max_length=80, pattern=r'^[\w-]+$')
+    idempotency_key: CheckoutKey
     save_address: bool = False
-    expected_total: int = Field(strict=True, ge=0)
+    expected_total: int | None = Field(default=None, strict=True, ge=0)
 
 
 class CouponInput(BaseModel):
     code: str = Field(min_length=3, max_length=30, pattern=r'^[A-Za-z0-9_-]+$')
     percent: int = Field(ge=1, le=90)
-    min_total: int = Field(default=0, ge=0)
-    max_discount: int = Field(default=1000000, gt=0)
-    usage_limit: int = Field(default=100, gt=0)
+    min_total: int = Field(default=0, ge=0, le=MAX_STORED_INTEGER)
+    max_discount: int = Field(default=1000000, gt=0, le=MAX_STORED_INTEGER)
+    usage_limit: int = Field(default=100, gt=0, le=MAX_STORED_INTEGER)
     active: bool = True
     expires_at: str | None = None
 
@@ -258,69 +341,81 @@ class CouponInput(BaseModel):
 
 
 HOME_CONTENT_DEFAULTS = {
-    'home_hero_kicker': 'گالری زرین',
-    'home_hero_title': 'طلایی برای',
-    'home_hero_emphasis': 'لحظه\u200cهای شما',
-    'home_hero_description': 'زیورآلات طلا با وزن، عیار و قیمت مشخص. طرحی را انتخاب کنید که دوست دارید همیشه همراهتان باشد.',
+    'home_hero_kicker': 'گالری زرین · طلا و زیورآلات',
+    'home_hero_title': 'زیباییِ طلا،',
+    'home_hero_emphasis': 'انتخابِ شما',
+    'home_hero_description': 'زیورآلات را به‌صورت تکی انتخاب کنید؛ سایز، وزن و قیمت هر گزینه را پیش از خرید ببینید.',
     'home_hero_primary_cta': 'مشاهدهٔ زیورآلات',
     'home_hero_secondary_cta': 'راهنمای خرید',
-    'home_hero_index': 'ZARRIN',
-    'home_hero_note_title': 'زیورآلات',
-    'home_hero_note_subtitle': 'گالری زرین',
-    'home_hero_image_alt': 'انگشتر و آویز طلا روی مخمل شرابی',
-    'home_ticker': 'گالری زرین',
-    'home_categories_kicker': '',
-    'home_categories_title': 'دسته\u200cبندی زیورآلات',
-    'home_categories_emphasis': '',
-    'home_categories_cta': 'دیدن همهٔ زیورآلات',
-    'home_arrivals_kicker': '',
-    'home_arrivals_title': 'منتخب گالری',
-    'home_arrivals_description': '',
-    'home_arrivals_cta': 'دیدن همهٔ مدل\u200cها',
-    'home_editorial_kicker': '',
-    'home_editorial_title': 'راهنمای انتخاب زیورآلات',
-    'home_editorial_emphasis': '',
-    'home_editorial_description': '',
-    'home_editorial_cta': 'دیدن راهنمای خرید',
-    'home_editorial_image_kickers': ['گردنبند', 'انگشتر'],
-    'home_editorial_image_titles': ['گردنبند و آویز', 'انگشترهای طلا'],
-    'home_editorial_image_alts': ['گردنبند طلا', 'انگشتر طلا'],
-    'home_sale_kicker': '',
-    'home_sale_title': 'پیشنهادهای گالری',
-    'home_sale_emphasis': '',
-    'home_sale_cta': 'همهٔ پیشنهادها',
-    'home_sale_description': '',
+    'home_hero_index': 'ZARRIN / JEWELRY',
+    'home_hero_note_title': 'خرید تکی طلا',
+    'home_hero_note_subtitle': 'سایز و وزن دقیق',
+    'home_hero_image_alt': 'انگشتر و زنجیر طلایی روی زمینهٔ عاجی',
+    'home_ticker': 'گالری زرین ✳ طلا و زیورآلات',
+    'home_categories_kicker': 'دسته‌بندی زیورآلات',
+    'home_categories_title': 'قطعهٔ دلخواهتان را',
+    'home_categories_emphasis': 'انتخاب کنید',
+    'home_categories_cta': 'همهٔ محصولات',
+    'home_category_ids': None,
+    'home_arrivals_kicker': 'تازه به گالری اضافه شده',
+    'home_arrivals_title': 'تازه‌رسیده‌ها',
+    'home_arrivals_description': 'جدیدترین زیورآلات گالری زرین.',
+    'home_arrivals_cta': 'همه تازه‌رسیده‌ها',
+    'home_editorial_kicker': 'انتخابی برای ماندن',
+    'home_editorial_title': 'زیباییِ ساده،',
+    'home_editorial_emphasis': 'برای هر روز.',
+    'home_editorial_description': 'مدل‌های طلا با گزینه‌های مشخص سایز، وزن و قیمت نهایی.',
+    'home_editorial_cta': 'دیدن زیورآلات',
+    'home_editorial_image_kickers': ['ZARRIN JEWELRY / 01', 'GOLD DETAILS / 02'],
+    'home_editorial_image_titles': ['جزئیات درخشان', 'انتخاب شخصی شما'],
+    'home_editorial_image_alts': ['زیورآلات طلای گالری زرین', 'جزئیات یک قطعه طلا'],
+    'home_sale_kicker': 'پیشنهادهای فروشگاه',
+    'home_sale_title': 'بیشترین',
+    'home_sale_emphasis': 'تخفیف‌ها',
+    'home_sale_cta': 'همه تخفیف‌ها',
+    'home_sale_description': 'سایز، وزن و قیمت نهایی هر گزینه را در صفحهٔ محصول بررسی کنید.',
     'home_sale_product_cta': 'مشاهدهٔ محصول',
-    'home_manifesto_kicker': '',
-    'home_manifesto_title': 'راهنمای انتخاب اندازه',
-    'home_manifesto_emphasis': '',
-    'home_manifesto_description': 'برای پرسش دربارهٔ اندازه، وزن یا انتخاب هدیه با گالری تماس بگیرید.',
-    'home_manifesto_cta': 'تماس با گالری',
-    'home_promise_1_title': 'مشخصات هر قطعه',
-    'home_promise_1_description': 'وزن و عیار در صفحهٔ محصول',
+    'home_manifesto_kicker': 'راهنمای انتخاب',
+    'home_manifesto_title': 'برای انتخاب سایز',
+    'home_manifesto_emphasis': 'راهنمایی می‌خواهید؟',
+    'home_manifesto_description': 'برای پرسش دربارهٔ اندازهٔ انگشتر یا مشخصات قطعه،\nبا گالری زرین در ارتباط باشید.',
+    'home_manifesto_cta': 'تماس با فروشگاه',
+    'home_promise_1_title': 'ارسال به سراسر ایران',
+    'home_promise_1_description': 'هزینهٔ ارسال در سبد خرید محاسبه می‌شود',
     'home_promise_2_title': 'پرداخت اینترنتی',
     'home_promise_2_description': 'مشاهدهٔ مبلغ نهایی پیش از پرداخت',
-    'home_promise_3_title': 'راهنمای خرید',
-    'home_promise_3_description': 'تماس با گالری',
-    'home_show_ticker': False,
+    'home_promise_3_title': 'راهنمایی پیش از خرید',
+    'home_promise_3_description': 'تماس با فروشگاه',
+    'home_show_ticker': True,
     'home_show_categories': True,
     'home_show_arrivals': True,
-    'home_show_editorial': False,
+    'home_show_editorial': True,
     'home_show_sales': True,
-    'home_show_manifesto': False,
+    'home_show_manifesto': True,
     'home_show_promises': True,
-    'header_motto': 'زیورآلات طلا',
-    'header_sale_cta': 'دیدن تخفیف\u200cها',
-    'footer_cta_kicker': '',
-    'footer_cta_title': 'گالری زرین',
-    'footer_cta_emphasis': '',
-    'footer_cta_button': 'مشاهدهٔ زیورآلات',
-    'footer_marquee': 'زرین',
+    'header_motto': 'ZARRIN / GOLD JEWELRY',
+    'header_sale_cta': 'دیدن تخفیف‌ها',
+    'footer_cta_kicker': 'گالری زرین · طلا و زیورآلات',
+    'footer_cta_title': 'قطعهٔ دلخواهتان را',
+    'footer_cta_emphasis': 'پیدا کنید.',
+    'footer_cta_button': 'دیدن محصولات',
+    'footer_marquee': 'ZARRIN ✳ ZARRIN ✳ ZARRIN ✳ ZARRIN ✳',
     'footer_products_heading': 'محصولات',
     'footer_guide_heading': 'راهنمای خرید',
     'footer_contact_heading': 'ارتباط با ما',
-    'footer_copyright_label': 'گالری زرین',
+    'footer_copyright_label': 'فروشگاه طلا و زیورآلات زرین',
+    'enamad_url': '',
 }
+
+
+class EnamadEmbedParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.href: str | None = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'a' and self.href is None:
+            self.href = dict(attrs).get('href')
 
 
 class StoreInput(BaseModel):
@@ -334,7 +429,7 @@ class StoreInput(BaseModel):
     hero_image: str
     editorial_images: list[str] = Field(default_factory=list, max_length=2)
     instagram: str = ''
-    contact_heading: str = Field(default='ارتباط با گالری زرین', max_length=120)
+    contact_heading: str = Field(default='ارتباط با zarrin', max_length=120)
     contact_intro: str = Field(default='برای پرسش دربارهٔ محصولات و سفارش‌ها با ما در ارتباط باش.', max_length=500)
     support_email: str = Field(default='', max_length=254)
     working_hours: str = Field(default='', max_length=500)
@@ -357,6 +452,7 @@ class StoreInput(BaseModel):
     home_categories_title: str = Field(default=HOME_CONTENT_DEFAULTS['home_categories_title'], max_length=100)
     home_categories_emphasis: str = Field(default=HOME_CONTENT_DEFAULTS['home_categories_emphasis'], max_length=100)
     home_categories_cta: str = Field(default=HOME_CONTENT_DEFAULTS['home_categories_cta'], max_length=80)
+    home_category_ids: list[Annotated[str, Field(min_length=1, max_length=80)]] | None = Field(default=None, max_length=3)
     home_arrivals_kicker: str = Field(default=HOME_CONTENT_DEFAULTS['home_arrivals_kicker'], max_length=100)
     home_arrivals_title: str = Field(default=HOME_CONTENT_DEFAULTS['home_arrivals_title'], max_length=100)
     home_arrivals_description: str = Field(default=HOME_CONTENT_DEFAULTS['home_arrivals_description'], max_length=300)
@@ -404,6 +500,37 @@ class StoreInput(BaseModel):
     footer_guide_heading: str = Field(default=HOME_CONTENT_DEFAULTS['footer_guide_heading'], max_length=80)
     footer_contact_heading: str = Field(default=HOME_CONTENT_DEFAULTS['footer_contact_heading'], max_length=80)
     footer_copyright_label: str = Field(default=HOME_CONTENT_DEFAULTS['footer_copyright_label'], max_length=100)
+    enamad_url: str = Field(default=HOME_CONTENT_DEFAULTS['enamad_url'], max_length=500)
+
+    @field_validator('enamad_url', mode='before')
+    @classmethod
+    def normalize_enamad_url(cls, value):
+        if not isinstance(value, str):
+            return value
+        value = value.strip().replace(r'\<', '<').replace(r'\:', ':')
+        if not value:
+            return ''
+        if len(value) > 4000:
+            raise ValueError('کد اینماد باید حداکثر ۴۰۰۰ کاراکتر باشد')
+        if value.startswith('<'):
+            parser = EnamadEmbedParser()
+            parser.feed(value)
+            parser.close()
+            value = (parser.href or '').strip()
+
+        match = re.fullmatch(
+            r'https://trustseal\.enamad\.ir(?:/(?:logo\.aspx)?)?\?([^\s#]+)',
+            value.replace('&amp;', '&'),
+            re.IGNORECASE | re.ASCII,
+        )
+        params = {key.lower(): part for key, part in parse_qsl(match[1])} if match else {}
+        badge_id = params.get('id', '')
+        code = params.get('code', '')
+        if not re.fullmatch(r'[0-9]+', badge_id) or not code.strip():
+            raise ValueError('کد HTML یا لینک رسمی اینماد را با شناسه (id) و کد (Code) وارد کنید')
+
+        query = urlencode({'id': badge_id, 'Code': code})
+        return f'https://trustseal.enamad.ir/?{query}'
 
     @field_validator('hero_image')
     @classmethod
@@ -419,6 +546,13 @@ class StoreInput(BaseModel):
     @classmethod
     def safe_images(cls, v): return [CategoryInput.safe_image(x) for x in v]
 
+    @field_validator('home_category_ids')
+    @classmethod
+    def unique_home_categories(cls, ids):
+        if ids is not None and len(ids) != len(set(ids)):
+            raise ValueError('دسته‌بندی‌های صفحهٔ اصلی باید یکتا باشند')
+        return ids
+
     @field_validator('home_editorial_image_kickers', 'home_editorial_image_titles', 'home_editorial_image_alts', mode='before')
     @classmethod
     def bounded_editorial_text(cls, values):
@@ -428,9 +562,11 @@ class StoreInput(BaseModel):
 
     @field_validator('instagram')
     @classmethod
-    def safe_link(cls, v):
-        if v and not v.startswith('https://instagram.com/'): raise ValueError('آدرس اینستاگرام معتبر نیست')
-        return v
+    def validate_instagram_url(cls, value):
+        value = value.strip()
+        if value and not re.fullmatch(r'https://(?:www\.)?instagram\.com/[^\s\\]*', value, re.IGNORECASE | re.ASCII):
+            raise ValueError('آدرس اینستاگرام معتبر نیست')
+        return value
 
     @field_validator('contact_heading', 'contact_intro', 'support_email', 'working_hours', 'map_url', mode='before')
     @classmethod
@@ -511,6 +647,10 @@ class AboutSectionReorder(BaseModel):
     ordered_ids: list[str] = Field(max_length=500)
 
 
+class AboutSectionFooterInput(BaseModel):
+    show_in_footer: bool
+
+
 class ContactMessageInput(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     email: str = Field(default='', max_length=254)
@@ -538,6 +678,7 @@ class ContactMessageInput(BaseModel):
 class ContactMessageStatusInput(BaseModel):
     status: Literal['new', 'read', 'replied']
     admin_note: str = Field(default='', max_length=2000)
+    revision: int | None = Field(default=None, ge=0, le=MAX_STORED_INTEGER)
 
     @field_validator('admin_note', mode='before')
     @classmethod
@@ -561,6 +702,34 @@ class ProfileInput(BaseModel):
     @classmethod
     def trim_name(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+
+class AdminCustomerUpdate(BaseModel):
+    model_config = {'extra': 'forbid'}
+    name: str | None = Field(None, min_length=2, max_length=100)
+    phone: str | None = Field(None, pattern=r'^09[0-9]{9}$')
+    email: str | None = Field(None, max_length=254)
+    username: str | None = Field(None, max_length=32)
+
+    @field_validator('name', 'email', 'username', mode='before')
+    @classmethod
+    def trim_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator('phone', mode='before')
+    @classmethod
+    def clean_phone(cls, value):
+        return normalize_mobile(value) if isinstance(value, str) else value
+
+    @field_validator('email')
+    @classmethod
+    def clean_email(cls, value):
+        return normalize_email(value) if value is not None else None
+
+    @field_validator('username')
+    @classmethod
+    def clean_username(cls, value):
+        return normalize_username(value) if value is not None else None
 
 
 class ShipmentReportInput(BaseModel):

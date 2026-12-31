@@ -1,0 +1,240 @@
+{
+  "categories": [
+    {
+      "id": "zarrin-ring",
+      "slug": "zarrin-ring",
+      "name": "انگشتر",
+      "image": "/media/zarrin-ring.webp",
+      "description": "انگشتر طلا"
+    },
+    {
+      "id": "zarrin-necklace",
+      "slug": "zarrin-necklace",
+      "name": "گردنبند",
+      "image": "/media/zarrin-necklace.webp",
+      "description": "گردنبند طلا"
+    },
+    {
+      "id": "zarrin-bracelet",
+      "slug": "zarrin-bracelet",
+      "name": "دستبند",
+      "image": "/media/zarrin-bracelet.webp",
+      "description": "دستبند طلا"
+    },
+    {
+      "id": "zarrin-earrings",
+      "slug": "zarrin-earrings",
+      "name": "گوشواره",
+      "image": "/media/zarrin-earrings.webp",
+      "description": "گوشواره طلا"
+    },
+    {
+      "id": "zarrin-bangle",
+      "slug": "zarrin-bangle",
+      "name": "النگو",
+      "image": "/media/zarrin-bangle.webp",
+      "description": "النگو طلا"
+    },
+    {
+      "id": "zarrin-pendant",
+      "slug": "zarrin-pendant",
+      "name": "آویز",
+      "image": "/media/zarrin-pendant.webp",
+      "description": "آویز طلا"
+    }
+  ],
+  "products": [
+    {
+      "id": "zarrin-demo-ring",
+      "slug": "ring",
+      "name": "انگشتر گره",
+      "sku": "ZR-DEMO-01",
+      "category_id": "zarrin-ring",
+      "images": [
+        "/media/zarrin-ring.webp"
+      ],
+      "description": "دو نوار صیقلی که در جلوی انگشتر در هم می‌پیچند.",
+      "size_guide": "وزن و سایز هر گزینه را پیش از افزودن به سبد بررسی کنید.",
+      "active": true,
+      "featured": true,
+      "catalog_kind": "jewelry",
+      "demo": true,
+      "price": 33000000,
+      "compare_price": 0,
+      "variants": [
+        {
+          "id": "ring-52",
+          "size": "سایز ۵۲",
+          "weight_mg": 2360,
+          "karat": 18,
+          "price": 33000000,
+          "compare_price": 0,
+          "stock": 2
+        },
+        {
+          "id": "ring-54",
+          "size": "سایز ۵۴",
+          "weight_mg": 2420,
+          "karat": 18,
+          "price": 34000000,
+          "compare_price": 0,
+          "stock": 2
+        },
+        {
+          "id": "ring-56",
+          "size": "سایز ۵۶",
+          "weight_mg": 2490,
+          "karat": 18,
+          "price": 35000000,
+          "compare_price": 0,
+          "stock": 2
+        }
+      ]
+    },
+    {
+      "id": "zarrin-demo-necklace",
+      "slug": "necklace",
+      "name": "گردنبند هلال",
+      "sku": "ZR-DEMO-02",
+      "category_id": "zarrin-necklace",
+      "images": [
+        "/media/zarrin-necklace.webp"
+      ],
+      "description": "زنجیر ظریف طلا با آویز کوچک هلال.",
+      "size_guide": "وزن و سایز هر گزینه را پیش از افزودن به سبد بررسی کنید.",
+      "active": true,
+      "featured": true,
+      "catalog_kind": "jewelry",
+      "demo": true,
+      "price": 45000000,
+      "compare_price": 48500000,
+      "variants": [
+        {
+          "id": "zarrin-demo-necklace-default",
+          "size": "طول زنجیر ۴۵ سانتی‌متر",
+          "weight_mg": 3180,
+          "karat": 18,
+          "price": 45000000,
+          "compare_price": 48500000,
+          "stock": 5
+        }
+      ]
+    },
+    {
+      "id": "zarrin-demo-bracelet",
+      "slug": "bracelet",
+      "name": "دستبند آفتاب",
+      "sku": "ZR-DEMO-03",
+      "category_id": "zarrin-bracelet",
+      "images": [
+        "/media/zarrin-bracelet.webp"
+      ],
+      "description": "زنجیر ظریف با پلاک گرد و سطح براق.",
+      "size_guide": "وزن و سایز هر گزینه را پیش از افزودن به سبد بررسی کنید.",
+      "active": true,
+      "featured": true,
+      "catalog_kind": "jewelry",
+      "demo": true,
+      "price": 27300000,
+      "compare_price": 0,
+      "variants": [
+        {
+          "id": "zarrin-demo-bracelet-default",
+          "size": "طول ۱۷ سانتی‌متر",
+          "weight_mg": 1940,
+          "karat": 18,
+          "price": 27300000,
+          "compare_price": 0,
+          "stock": 7
+        }
+      ]
+    },
+    {
+      "id": "zarrin-demo-earrings",
+      "slug": "earrings",
+      "name": "گوشواره حلقهٔ بیضی",
+      "sku": "ZR-DEMO-04",
+      "category_id": "zarrin-earrings",
+      "images": [
+        "/media/zarrin-earrings.webp"
+      ],
+      "description": "یک جفت گوشوارهٔ حلقه‌ای بیضی با قفل لولایی.",
+      "size_guide": "وزن و سایز هر گزینه را پیش از افزودن به سبد بررسی کنید.",
+      "active": true,
+      "featured": true,
+      "catalog_kind": "jewelry",
+      "demo": true,
+      "price": 31000000,
+      "compare_price": 34500000,
+      "variants": [
+        {
+          "id": "zarrin-demo-earrings-default",
+          "size": "قطر خارجی ۱۶ میلی‌متر",
+          "weight_mg": 2170,
+          "karat": 18,
+          "price": 31000000,
+          "compare_price": 34500000,
+          "stock": 4
+        }
+      ]
+    },
+    {
+      "id": "zarrin-demo-bangle",
+      "slug": "bangle",
+      "name": "النگو چکشی",
+      "sku": "ZR-DEMO-05",
+      "category_id": "zarrin-bangle",
+      "images": [
+        "/media/zarrin-bangle.webp"
+      ],
+      "description": "النگوی گرد با سطح چکشی و لبه‌های صیقلی.",
+      "size_guide": "وزن و سایز هر گزینه را پیش از افزودن به سبد بررسی کنید.",
+      "active": true,
+      "featured": false,
+      "catalog_kind": "jewelry",
+      "demo": true,
+      "price": 73500000,
+      "compare_price": 0,
+      "variants": [
+        {
+          "id": "zarrin-demo-bangle-default",
+          "size": "قطر داخلی ۵۹ میلی‌متر",
+          "weight_mg": 5200,
+          "karat": 18,
+          "price": 73500000,
+          "compare_price": 0,
+          "stock": 3
+        }
+      ]
+    },
+    {
+      "id": "zarrin-demo-pendant",
+      "slug": "pendant",
+      "name": "آویز ترنج",
+      "sku": "ZR-DEMO-06",
+      "category_id": "zarrin-pendant",
+      "images": [
+        "/media/zarrin-pendant.webp"
+      ],
+      "description": "آویز بیضی با نقش گل حک‌شده و حلقهٔ اتصال.",
+      "size_guide": "وزن و سایز هر گزینه را پیش از افزودن به سبد بررسی کنید.",
+      "active": true,
+      "featured": false,
+      "catalog_kind": "jewelry",
+      "demo": true,
+      "price": 34800000,
+      "compare_price": 0,
+      "variants": [
+        {
+          "id": "zarrin-demo-pendant-default",
+          "size": "ارتفاع ۲۶ میلی‌متر",
+          "weight_mg": 2390,
+          "karat": 18,
+          "price": 34800000,
+          "compare_price": 0,
+          "stock": 2
+        }
+      ]
+    }
+  ]
+}

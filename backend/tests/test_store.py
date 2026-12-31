@@ -4,12 +4,15 @@ The uniquely named test database and bucket are deleted after the session.
 No production/development catalogue or objects are modified.
 """
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
 from pathlib import Path
+from threading import Barrier, local
 from uuid import uuid4
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 os.environ['APP_ENV']='test'
 os.environ['MONGO_DB']='zarrin_test_'+uuid4().hex
@@ -27,6 +30,7 @@ from backend.main import app, config, storage
 from backend.database import db, client as mongo, now
 from backend.commerce import checkout, expire_orders
 from backend.schemas import CheckoutInput
+from backend.security import ACCESS_COOKIE, REFRESH_COOKIE, REFRESH_HEADER
 
 
 def test_api_route_contract_and_static_route_order():
@@ -50,21 +54,33 @@ def test_api_route_contract_and_static_route_order():
     route_order = list(paths)
     assert route_order.index('/api/admin/categories/tree') < route_order.index('/api/admin/categories/{cid}')
     assert route_order.index('/api/admin/about/sections/reorder') < route_order.index('/api/admin/about/sections/{section_id}')
+    assert route_order.index('/api/admin/orders/export') < route_order.index('/api/admin/orders/{oid}')
+    assert route_order.index('/api/admin/orders/payment-queue') < route_order.index('/api/admin/orders/{oid}')
+    assert route_order.index('/api/admin/products/bulk') < route_order.index('/api/admin/products/{pid}')
+    assert route_order.index('/api/admin/products/bulk/delete') < route_order.index('/api/admin/products/{pid}')
 
 
 ADDRESS={'name':'مشتری آزمایشی','phone':'09121112222','province':'تهران','city':'تهران','address':'خیابان آزمایشی، کوچه اول، پلاک ۱۰','postal_code':'1234567890'}
-PRODUCT = {
-    'id': 'test-product', 'name': 'انگشتر آزمایشی', 'slug': 'test-product',
-    'sku': 'TEST-1', 'category_id': 'test-category', 'price': 100000, 'compare_price': 120000,
-    'images': ['/media/zarrin-ring.webp'], 'description': 'test', 'weight_mg': 2345,
-    'karat': 18, 'size': '۵۴', 'stock': 3, 'catalog_kind': 'jewelry',
-    'active': True, 'featured': False, 'revision': 0, 'created_at': now().isoformat(),
+PACK = {
+    'id': 'test-pack', 'price': 100000, 'compare_price': 120000, 'stock': 3, 'piece_count': 5,
+    'parts': [
+        {'color': 'مشکی', 'size': 'L', 'quantity': 2},
+        {'color': 'سفید', 'size': 'M', 'quantity': 2},
+        {'color': 'مشکی', 'size': 'XL', 'quantity': 1},
+    ],
 }
+PRODUCT={'id':'test-product','name':'هودی آزمایشی','slug':'test-product','sku':'TEST-1','category_id':'test-category','price':100000,'compare_price':120000,
+  'images':['/placeholder.svg'],'description':'test','variants':[{'id':'test-l','color':'مشکی','hex':'#202020','size':'L','stock':3},{'id':'test-m','color':'مشکی','hex':'#202020','size':'M','stock':1}],
+  'active':True,'featured':False,'revision':0,'created_at':now().isoformat(),'pack':PACK}
+
+
+def browser(**kwargs):
+    return TestClient(app, headers={'Origin': config.app_origin}, **kwargs)
 
 
 @pytest.fixture(scope='session')
 def web():
-    with TestClient(app) as web:
+    with browser() as web:
         yield web
         # Cleanup is restricted to generated test resources.
         assert config.mongo_db.startswith('zarrin_test_')
@@ -78,12 +94,12 @@ def web():
 @pytest.fixture(autouse=True)
 def reset(web):
     web.cookies.clear()
-    for collection in ['products','orders','order_sms','coupons','limits','otps','sessions','wishlists','shipment_reports','tickets','reviews','music_tracks']:
+    for collection in ['products','orders','order_sms','coupons','limits','otps','refresh_tokens','wishlists','shipment_reports','tickets','reviews','category_artworks','music_tracks','contact_messages']:
         db[collection].delete_many({})
     db.settings.delete_one({'id': 'order-sms'})
     db.users.delete_many({'role':'customer'})
-    db.products.insert_one(dict(PRODUCT))
-    db.categories.update_one({'id':'test-category'},{'$set':{'name':'تست','image':'','is_active':True,'catalog_kind':'jewelry'}},upsert=True)
+    db.products.insert_one({**PRODUCT,'variants':[dict(v) for v in PRODUCT['variants']]})
+    db.categories.update_one({'id':'test-category'},{'$set':{'name':'تست','image':''}},upsert=True)
     db.settings.update_one({'id':'store'},{'$set':{'shipping_fee':85000,'free_shipping_threshold':10000000}})
     db.coupons.insert_one({'id':'test-coupon','code':'TEST10','percent':10,'min_total':0,'max_discount':50000,'usage_limit':2,'used':0,'active':True,'expires_at':None})
 
@@ -123,14 +139,62 @@ def set_sms_patterns(manager, **codes):
     return response.json()
 
 
-def payload(quantity=1, coupon='', *, price=100000, shipping=85000):
-    subtotal = quantity * price
-    discount = min(subtotal // 10, 50000) if coupon == 'TEST10' else 0
-    return {
-        'items': [{'product_id': PRODUCT['id'], 'quantity': quantity}],
-        'coupon': coupon, 'address': ADDRESS, 'note': 'test',
-        'idempotency_key': str(uuid4()), 'expected_total': shipping + subtotal - discount,
-    }
+def payload(quantity=1, pack_id='test-pack', coupon=''):
+    return {'items':[{'product_id':'test-product','pack_id':pack_id,'quantity':quantity}],'coupon':coupon,'address':ADDRESS,'note':'test','idempotency_key':str(uuid4())}
+
+
+def test_admin_customer_edits_keep_orders_linked_and_reverify_a_changed_phone(web):
+    customer = checkout_customer(web)
+    saved_address = web.post('/api/me/addresses', json=ADDRESS).json()
+    order = web.post('/api/orders', json=payload())
+    assert order.status_code == 201, order.text
+    order = order.json()
+    customer_path = f"/api/admin/customers/{customer['id']}"
+    address_path = f"{customer_path}/addresses/{saved_address['id']}"
+    updated_address = {**ADDRESS, 'postal_code': '9876543210'}
+    new_name = 'نام اصلاح‌شده مشتری'
+    new_phone = '09121112233'
+
+    assert web.patch(customer_path, json={'name': new_name}).status_code == 403
+    assert web.put(address_path, json=updated_address).status_code == 403
+    manager = browser()
+    manager_user = admin(manager)
+    assert manager.patch(f"/api/admin/customers/{manager_user['id']}", json={'name': new_name}).status_code == 404
+    assert manager.patch(customer_path, json={'phone': '123'}).status_code == 422
+    duplicate = manager.patch(customer_path, json={'name': new_name, 'phone': manager_user['phone']})
+    assert duplicate.status_code == 409
+    assert web.get('/api/me').json()['name'] == customer['name']
+
+    renamed = manager.patch(customer_path, json={'name': f'  {new_name}  '})
+    assert renamed.status_code == 200
+    assert web.get('/api/me').json()['name'] == new_name
+
+    response = manager.patch(customer_path, json={
+        'phone': '۰۹۱۲۱۱۱۲۲۳۳', 'email': 'CUSTOMER@example.test', 'username': 'Customer-Edited',
+    })
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert (updated['id'], updated['phone'], updated['email'], updated['username']) == (
+        customer['id'], new_phone, 'customer@example.test', 'customer-edited',
+    )
+    assert not {'password_hash', 'verified_phone', 'auth_version'} & updated.keys()
+    assert db.users.find_one({'id': customer['id']})['verified_phone'] is None
+    assert web.get('/api/me').status_code == 401
+
+    edited = manager.put(address_path, json=updated_address)
+    assert edited.json() == {**updated_address, 'id': saved_address['id']}
+    assert manager.put(f'{customer_path}/addresses/missing', json=updated_address).status_code == 404
+    orders = manager.get('/api/admin/orders', params={'customer_id': customer['id']}).json()
+    assert [item['id'] for item in orders] == [order['id']]
+    assert orders[0]['phone'] == customer['phone']
+    assert orders[0]['address']['postal_code'] == ADDRESS['postal_code']
+    assert manager.get('/api/admin/orders', params={'customer_id': manager_user['id']}).json() == []
+
+    confirmed = login(web, new_phone)
+    assert confirmed['id'] == customer['id']
+    assert confirmed['phone_verified'] is True
+    assert confirmed['default_address_id'] == saved_address['id']
+    assert confirmed['addresses'][0]['postal_code'] == updated_address['postal_code']
 
 
 def test_checkout_and_payment_require_verified_account_and_complete_details(web):
@@ -147,7 +211,7 @@ def test_checkout_and_payment_require_verified_account_and_complete_details(web)
     assert web.get('/api/me').json()['phone_verified'] is False
     assert web.post('/api/orders', json=request).status_code == 403
     assert db.orders.count_documents({}) == 0
-    assert db.products.find_one({'id': 'test-product'})['stock'] == 3
+    assert db.products.find_one({'id': 'test-product'})['pack']['stock'] == 3
 
     assert login(web)['phone_verified'] is True
     response = web.post('/api/orders', json=request)
@@ -277,7 +341,7 @@ def test_order_sms_milestones_use_verified_phones_and_are_idempotent(web, monkey
     assert web.post(f'/api/orders/{oid}/pay').status_code == 200
     assert db.order_sms.count_documents({}) == 0
 
-    manager = TestClient(app)
+    manager = browser()
     admin(manager)
     path = '/api/admin/order-sms'
     events = manager.get(path).json()['events']
@@ -337,7 +401,7 @@ def test_order_sms_milestones_use_verified_phones_and_are_idempotent(web, monkey
     assert customer_sms[1]['attributes'] == {**shared_attributes, 'tracking_code': 'POST-123'}
     assert customer_sms[2]['attributes'] == shared_attributes
     admin_attributes = {
-        **shared_attributes, 'customer_phone': user['phone'], 'amount': str(order['total']), 'item_count': '2',
+        **shared_attributes, 'customer_phone': user['phone'], 'amount': str(order['total']), 'item_count': '10',
     }
     for phone in manager_phones:
         manager_sms = [call for call in calls if call['recipient'] == phone]
@@ -362,7 +426,7 @@ def test_order_sms_shared_recipient_retry_and_disable_queued_messages(web, monke
     second = web.post('/api/orders', json=payload()).json()
     for order in (first, second):
         assert web.post(f"/api/orders/{order['id']}/pay").status_code == 200
-    manager = TestClient(app)
+    manager = browser()
     admin(manager)
     path = '/api/admin/order-sms'
     events = manager.get(path).json()['events']
@@ -418,6 +482,38 @@ def test_order_sms_shared_recipient_retry_and_disable_queued_messages(web, monke
     assert len(attempts) == 3
 
 
+def test_admin_sms_counts_legacy_items_with_no_piece_count(web, monkeypatch):
+    from backend import main, order_sms
+
+    checkout_customer(web)
+    order = web.post('/api/orders', json=payload(quantity=2)).json()
+    assert web.post(f"/api/orders/{order['id']}/pay").status_code == 200
+    db.orders.update_one({'id': order['id']}, {'$set': {'items.0.piece_count': None}})
+    manager = browser()
+    admin(manager)
+    path = '/api/admin/order-sms'
+    notifications = manager.get(path).json()
+    notifications['patterns']['paid']['admin_code'] = 'test-admin-pattern'
+    admin_phone = '09125550105'
+    assert manager.put(path, json={
+        'admin_phones': [admin_phone], 'events': notifications['events'], 'patterns': notifications['patterns'],
+    }).status_code == 200
+
+    monkeypatch.setattr(main, 'dispatch_order_sms', lambda: None)
+    monkeypatch.setattr(config, 'sms_provider', 'farazsms')
+    delivered = []
+
+    def send(code, recipient, attributes):
+        delivered.append((code, recipient, attributes['item_count']))
+        return 12345
+
+    monkeypatch.setattr(order_sms, 'send_pattern', send)
+    assert web.post(f"/api/payments/development/{order['id']}").status_code == 200
+    order_sms.dispatch_order_sms()
+    assert delivered == [('test-admin-pattern', admin_phone, '2')]
+    assert db.order_sms.find_one({'order_id': order['id']})['state'] == 'accepted'
+
+
 def test_order_sms_waiting_for_previous_stage_does_not_use_dispatch_slots(web, monkeypatch):
     import backend.main as main
     import backend.order_sms as order_sms
@@ -458,6 +554,117 @@ def test_order_sms_waiting_for_previous_stage_does_not_use_dispatch_slots(web, m
     assert sent == ready
 
 
+def test_order_sms_retries_a_temporary_database_error_before_sending(web, monkeypatch):
+    from pymongo.errors import ConnectionFailure
+    from backend import main, order_sms
+
+    monkeypatch.setattr(main, 'dispatch_order_sms', lambda: None)
+    customer = checkout_customer(web)
+    order = web.post('/api/orders', json=payload()).json()
+    assert web.post(f"/api/orders/{order['id']}/pay").status_code == 200
+    manager = browser()
+    admin(manager)
+    set_sms_patterns(manager, paid='pattern-paid')
+    monkeypatch.setattr(config, 'sms_provider', 'farazsms')
+    assert web.post(f"/api/payments/development/{order['id']}").status_code == 200
+
+    load_settings = order_sms.load_settings
+    attempts = 0
+
+    def temporarily_unavailable():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionFailure('Temporary settings read failure')
+        return load_settings()
+
+    sent = []
+    monkeypatch.setattr(order_sms, 'load_settings', temporarily_unavailable)
+    monkeypatch.setattr(order_sms, 'send_pattern', lambda code, phone, attributes: sent.append((code, phone)))
+    order_sms.dispatch_order_sms()
+    job = db.order_sms.find_one({'order_id': order['id']})
+    assert job['state'] == 'queued' and job['attempts'] == 1
+    assert job['next_attempt_at'] > now() and sent == []
+
+    db.order_sms.update_one({'_id': job['_id']}, {'$set': {'next_attempt_at': now()}})
+    order_sms.dispatch_order_sms()
+    assert db.order_sms.find_one({'_id': job['_id']})['state'] == 'accepted'
+    assert sent == [('pattern-paid', customer['phone'])]
+
+
+def test_category_artwork_is_admin_only_reusable_and_visible_on_categories(web):
+    assert web.get('/api/admin/category-artworks?page=1').status_code == 401
+    assert web.post('/api/admin/category-artworks', json={'name': 'هودی', 'kind': 'avatar', 'media_id': 'missing'}).status_code == 401
+    login(web)
+    assert web.get('/api/admin/category-artworks?page=1').status_code == 403
+    admin(web)
+    image = io.BytesIO()
+    Image.new('RGBA', (40, 40), (40, 85, 232, 120)).save(image, 'PNG')
+    upload = web.post('/api/admin/media', files={'file': ('hoodie.png', image.getvalue(), 'image/png')})
+    assert upload.status_code == 201, upload.text
+    media = upload.json()
+    data = {'name': '  هودی سه‌بعدی  ', 'kind': 'avatar', 'media_id': media['id'], 'prompt': 'Subject: هودی. Transparent blue 3D avatar.'}
+    saved = web.post('/api/admin/category-artworks', json=data)
+    assert saved.status_code == 201, saved.text
+    artwork = saved.json()
+    assert artwork['name'] == 'هودی سه‌بعدی' and artwork['image'] == media['url']
+    assert artwork['prompt'] == data['prompt']
+    # Re-registering an upload must not accumulate duplicate choices.
+    assert web.post('/api/admin/category-artworks', json=data).status_code == 201
+    assert db.category_artworks.count_documents({}) == 1
+    results = web.get('/api/admin/category-artworks', params={'page': 1, 'kind': 'avatar', 'q': 'هودي'}).json()
+    assert results['total'] == 1 and results['items'][0]['id'] == artwork['id']
+    assert web.get('/api/admin/category-artworks?kind=icon&page=1').json()['total'] == 0
+    updated = web.put('/api/admin/categories/test-category', json={'name': 'تست', 'image': artwork['image']})
+    assert updated.status_code == 200, updated.text
+    assert next(c for c in web.get('/api/categories').json() if c['id'] == 'test-category')['image'] == media['url']
+    # Metadata survives a separate request and the public image remains readable.
+    assert web.get('/api/admin/category-artworks?page=1').json()['items'][0]['image'] == media['url']
+    content = web.get(media['url'])
+    assert content.status_code == 200
+    assert Image.open(io.BytesIO(content.content)).mode == 'RGBA'
+
+
+def test_category_artwork_rejects_private_nonimage_and_invalid_metadata(web):
+    admin(web)
+    for mid, content_type, is_public, deleted in [('private-image', 'image/webp', False, False), ('video', 'video/mp4', True, False), ('removed', 'image/webp', True, True)]:
+        db.media.insert_one({'id': mid, 'type': content_type, 'public': is_public, 'deleted': deleted, 'url': '/api/media/' + mid + '/content'})
+        response = web.post('/api/admin/category-artworks', json={'name': 'لباس', 'kind': 'icon', 'media_id': mid})
+        assert response.status_code == 422
+    assert web.post('/api/admin/category-artworks', json={'name': 'لباس', 'kind': 'photo', 'media_id': 'missing'}).status_code == 422
+    assert web.post('/api/admin/category-artworks', json={'name': '  ', 'kind': 'icon', 'media_id': 'missing'}).status_code == 422
+    assert web.get('/api/admin/category-artworks?kind=photo').status_code == 422
+    assert db.category_artworks.count_documents({}) == 0
+
+
+def test_category_artwork_search_pagination_and_builtin_image_validation(web):
+    admin(web)
+    db.category_artworks.insert_many([{'id': f'artwork-{i:03}', 'name': f'کفش {i:03}', 'kind': 'icon', 'image': '/media/zarrin-ring.webp', 'updated_at': now()} for i in range(105)])
+    results = web.get('/api/admin/category-artworks', params={'page': 6, 'limit': 20, 'sort': 'name', 'kind': 'icon', 'q': 'كفش'}).json()
+    assert results['total'] == 105 and results['pages'] == 6
+    assert len(results['items']) == 5 and results['items'][-1]['name'] == 'کفش 104'
+    response = web.put('/api/admin/categories/test-category', json={'name': 'تست', 'image': '/media/zarrin-ring.webp'})
+    assert response.status_code == 200, response.text
+    for image in ['https://outside.example/icon.png', '/media/category-artwork/../../secrets', '/media/other-folder/image.svg']:
+        assert web.put('/api/admin/categories/test-category', json={'name': 'تست', 'image': image}).status_code == 422
+
+
+def test_categories_reject_private_or_missing_library_images(web):
+    admin(web)
+    endpoint = '/api/admin/categories'
+    current = {'name': 'دسته‌بندی طلا', 'slug': 'gold-image-validation', 'image': '/media/zarrin-ring.webp'}
+    category = web.post(endpoint, json=current).json()
+    upload = web.post('/api/admin/media', files={'file': ('report.pdf', b'%PDF-1.4\nExample', 'application/pdf')})
+    assert upload.status_code == 201, upload.text
+
+    for index, image in enumerate([upload.json()['url'], f'/api/media/{uuid4()}/content']):
+        assert web.put(f"{endpoint}/{category['id']}", json={'image': image}).status_code == 422
+        new_category = {**current, 'slug': f"{current['slug']}-{index}", 'image': image}
+        assert web.post(endpoint, json=new_category).status_code == 422
+        assert db.categories.find_one({'slug': new_category['slug']}) is None
+    assert web.get(f"{endpoint}/{category['id']}").json()['image'] == current['image']
+
+
 def test_complete_purchase_and_admin_fulfillment(web):
     user=checkout_customer(web)
     assert user['role']=='customer' and 'password_hash' not in user
@@ -466,11 +673,11 @@ def test_complete_purchase_and_admin_fulfillment(web):
     body=payload(coupon='TEST10');response=web.post('/api/orders',json=body)
     assert response.status_code==201,response.text
     order=response.json();oid=order['id']
-    assert db.products.find_one({'id':'test-product'})['stock']==2
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==2
     assert db.coupons.find_one({'code':'TEST10'})['used']==1
     # An uncertain response can be retried without charging stock/coupon twice.
     assert web.post('/api/orders',json=body).json()['id']==oid
-    assert db.products.find_one({'id':'test-product'})['stock']==2
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==2
     result=web.post(f'/api/orders/{oid}/pay')
     assert result.status_code==200 and result.json()['url']==f'/payment/{oid}'
     first=web.post(f'/api/payments/development/{oid}')
@@ -490,6 +697,33 @@ def test_complete_purchase_and_admin_fulfillment(web):
     assert stats['revenue']==175000 and stats['orders']==1
 
 
+def test_checkout_lookup_preserves_reservation_and_is_scoped_to_the_customer(web):
+    checkout_customer(web)
+    body = payload(quantity=3, coupon='TEST10')
+    lookup = '/api/orders/checkout/' + body['idempotency_key']
+    missing = web.get(lookup)
+    assert missing.status_code == 200 and missing.json() is None
+
+    created = web.post('/api/orders', json=body)
+    assert created.status_code == 201
+    assert web.post('/api/cart/quote', json=body).status_code == 409
+    recovered = web.get(lookup)
+    assert recovered.status_code == 200
+    for field in ('id', 'number', 'items', 'total', 'status'):
+        assert recovered.json()[field] == created.json()[field]
+    assert recovered.headers['Cache-Control'] == 'no-store'
+    assert db.products.find_one({'id': PRODUCT['id']})['pack']['stock'] == 0
+    assert db.coupons.find_one({'code': 'TEST10'})['used'] == 1
+
+    other = browser()
+    try:
+        assert other.get(lookup).status_code == 401
+        login(other, '09121112233')
+        assert other.get(lookup).json() is None
+    finally:
+        other.close()
+
+
 def test_auth_permissions_csrf_and_otp_replay(web):
     assert web.get('/api/admin/products').status_code==401
     assert web.get('/api/me').status_code==401
@@ -504,6 +738,149 @@ def test_auth_permissions_csrf_and_otp_replay(web):
     assert web.get('/api/me').status_code==401
 
 
+def test_invalid_credentials_do_not_echo_submitted_values(web):
+    response = web.post('/api/auth/admin', json={'identifier': 'store-admin', 'password': {'value': 'private'}})
+    assert response.status_code == 422
+    assert response.headers['cache-control'] == 'no-store'
+    error, = response.json()['detail']
+    assert error['loc'] == ['body', 'password']
+    assert 'input' not in error
+    assert 'private' not in response.text
+
+
+def test_streamed_requests_obey_the_body_size_limit(web, monkeypatch):
+    import asyncio
+    import httpx
+    from backend import main
+
+    payload = b'{"phone":"09123334444"}'
+    monkeypatch.setattr(main, 'MAX_REQUEST_BYTES', len(payload))
+
+    async def stream(padding=b''):
+        yield payload[:10]
+        yield payload[10:] + padding
+
+    async def request_otp():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://testserver') as client:
+            headers = {'Origin': config.app_origin, 'Content-Type': 'application/json'}
+            accepted = await client.post('/api/auth/otp', content=stream(), headers=headers)
+            refused = await client.post('/api/auth/otp', content=stream(b' '), headers=headers)
+            assert 'content-length' not in refused.request.headers
+        assert accepted.status_code == 200
+        assert refused.status_code == 413
+
+    asyncio.run(request_otp())
+
+
+def test_removed_session_invalidates_access_and_refresh(web):
+    login(web)
+    assert web.get('/api/me').status_code == 200
+    db.refresh_tokens.delete_many({})
+    assert web.get('/api/me').status_code == 401
+    assert web.post('/api/auth/refresh').status_code == 401
+
+
+def test_jwt_access_expiry_and_refresh_rotation(web):
+    from backend import security
+
+    account = login(web)
+    access = web.cookies.get(ACCESS_COOKIE)
+    refresh = web.cookies.get(REFRESH_COOKIE)
+    access_claims = security._decode(access, security._ACCESS)
+    refresh_claims = security._decode(refresh, security._REFRESH)
+    assert access_claims['exp'] - access_claims['iat'] == 600
+    assert refresh_claims['exp'] - refresh_claims['iat'] == 30 * 86400
+    assert access_claims['sub'] == refresh_claims['sub'] == account['id']
+    assert 'phone' not in access_claims
+    assert db.refresh_tokens.find_one({'_id': refresh_claims['sid']})['token_hash'] == security.digest(refresh_claims['jti'])
+
+    expired = security._encode({**access_claims, 'exp': int(now().timestamp()) - 1}, security._ACCESS)
+    unauthorized = web.get('/api/me', headers={'Cookie': f'{ACCESS_COOKIE}={expired}; {REFRESH_COOKIE}={refresh}'})
+    assert unauthorized.status_code == 401
+    assert unauthorized.headers[REFRESH_HEADER] == '1'
+    assert unauthorized.headers['cache-control'] == 'no-store'
+    web.cookies.delete(ACCESS_COOKIE)
+    assert web.get('/api/me').headers[REFRESH_HEADER] == '1'
+    renewed = web.post('/api/auth/refresh')
+    assert renewed.status_code == 200 and renewed.json() == {'ok': True}
+    assert renewed.headers['cache-control'] == 'no-store'
+    assert all('HttpOnly' in cookie and 'SameSite=lax' in cookie for cookie in renewed.headers.get_list('set-cookie'))
+    assert web.cookies.get(ACCESS_COOKIE) != access
+    rotated_claims = security._decode(web.cookies.get(REFRESH_COOKIE), security._REFRESH)
+    assert rotated_claims['sid'] == refresh_claims['sid']
+    assert rotated_claims['exp'] == refresh_claims['exp']
+    assert rotated_claims['jti'] != refresh_claims['jti']
+    assert web.get('/api/me').json()['id'] == account['id']
+
+
+def test_jwt_access_and_refresh_cannot_be_substituted(web):
+    from backend import security
+    import jwt
+
+    admin(web)
+    access = web.cookies.get(ACCESS_COOKIE)
+    refresh = web.cookies.get(REFRESH_COOKIE)
+    claims = security._decode(access, security._ACCESS)
+    assert security._decode(refresh, security._REFRESH)['exp'] - claims['iat'] == 12 * 3600
+    access_header = {'typ': security._ACCESS}
+    guest = browser()
+    for token in (
+        refresh,
+        jwt.encode(claims, security._JWT_KEY, algorithm='HS256', headers={'typ': security._REFRESH}),
+        jwt.encode({**claims, 'iss': 'https://other.example'}, security._JWT_KEY, algorithm='HS256', headers=access_header),
+        jwt.encode({**claims, 'aud': 'other-api'}, security._JWT_KEY, algorithm='HS256', headers=access_header),
+        jwt.encode(claims, os.urandom(32), algorithm='HS256', headers=access_header),
+    ):
+        response = guest.get('/api/admin/products', headers={'Cookie': f'{ACCESS_COOKIE}={token}'})
+        assert response.status_code == 401 and REFRESH_HEADER not in response.headers
+    assert guest.post('/api/auth/refresh', headers={'Cookie': f'{REFRESH_COOKIE}={access}'}).status_code == 401
+
+
+def test_refresh_replay_revokes_the_family_and_leaves_other_logins_active(web):
+    user = login(web)
+    old_refresh = web.cookies.get(REFRESH_COOKIE)
+    other_login = browser()
+    login(other_login, user['phone'])
+
+    def renew(_):
+        client = browser()
+        result = client.post('/api/auth/refresh', headers={'Cookie': f'{REFRESH_COOKIE}={old_refresh}'})
+        return result.status_code, client
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = sorted(pool.map(renew, range(2)), key=lambda attempt: attempt[0])
+    assert [status for status, _ in attempts] == [200, 401]
+    _, rotated = attempts[0]
+    assert rotated.get('/api/me').status_code == 401
+    assert rotated.post('/api/auth/refresh').status_code == 401
+    assert web.get('/api/me').status_code == 401
+    assert other_login.get('/api/me').status_code == 200
+
+
+def test_logout_revokes_both_jwts_and_cookie_writes_require_a_trusted_source(web):
+    login(web)
+    snapshot = TestClient(app, cookies=web.cookies)
+    assert snapshot.post('/api/auth/refresh').status_code == 403
+    assert snapshot.post('/api/auth/logout').status_code == 403
+    assert snapshot.patch('/api/me', json={'name': 'مشتری جدید'}).status_code == 403
+    assert snapshot.post('/api/auth/refresh', headers={
+        'Origin': 'https://other.example', 'X-Zarrin-Request': '1',
+    }).status_code == 403
+    web.cookies.delete(ACCESS_COOKIE)
+    assert web.post('/api/auth/logout').status_code == 200
+    assert web.cookies.get(REFRESH_COOKIE) is None
+    assert snapshot.get('/api/me').status_code == 401
+    assert snapshot.post('/api/auth/refresh', headers={'X-Zarrin-Request': '1'}).status_code == 401
+
+
+def test_refresh_refuses_expired_grants_and_legacy_sessions(web):
+    login(web)
+    db.refresh_tokens.update_many({}, {'$set': {'expires_at': now() - timedelta(seconds=1)}})
+    web.cookies.delete(ACCESS_COOKIE)
+    assert web.post('/api/auth/refresh').status_code == 401
+    web.cookies.set('zarrin_session', 'legacy-session-token')
+    response = web.get('/api/me')
+    assert response.status_code == 401 and REFRESH_HEADER not in response.headers
 def test_otp_attempt_limit_and_expiry(web):
     phone='09123334444';response=web.post('/api/auth/otp',json={'phone':phone}).json()
     wrong='000000' if response['development_code']!='000000' else '111111'
@@ -514,33 +891,31 @@ def test_otp_attempt_limit_and_expiry(web):
 def test_order_ownership_cancel_and_expiry_restore_stock_once(web):
     checkout_customer(web)
     order=web.post('/api/orders',json=payload(coupon='TEST10')).json();oid=order['id']
-    other=TestClient(app);login(other,'09123334444')
+    other=browser();login(other,'09123334444')
     assert other.get('/api/orders/'+oid).status_code==404
     assert other.post(f'/api/orders/{oid}/pay').status_code==404
     assert other.post(f'/api/orders/{oid}/cancel').status_code==409
     assert web.post(f'/api/orders/{oid}/cancel').status_code==200
     assert web.post(f'/api/orders/{oid}/cancel').status_code==409
-    assert db.products.find_one({'id':'test-product'})['stock']==3
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==3
     assert db.coupons.find_one({'code':'TEST10'})['used']==0
     order=web.post('/api/orders',json=payload(coupon='TEST10')).json()
     db.orders.update_one({'id':order['id']},{'$set':{'expires_at':now()-timedelta(minutes=1)}})
     expire_orders();expire_orders()
     assert db.orders.find_one({'id':order['id']})['status']=='expired'
-    assert db.products.find_one({'id':'test-product'})['stock']==3
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==3
     assert db.coupons.find_one({'code':'TEST10'})['used']==0
 
 
 def test_price_tampering_duplicate_lines_and_inventory_rollback(web):
     checkout_customer(web)
     body=payload();body['price']=1;body['total']=1;body['items'][0]['price']=1
-    assert web.post('/api/orders', json=body).status_code == 422
-    body['items'][0].pop('price')
     order=web.post('/api/orders',json=body).json()
     assert order['total']==185000
-    db.products.insert_one({**PRODUCT, 'id': 'second-product', 'slug': 'second-product', 'sku': 'SECOND', 'stock': 1})
-    invalid=payload(1);invalid['items'].append({'product_id':'second-product','quantity':2})
+    db.products.insert_one({**PRODUCT, 'id': 'second-product', 'slug': 'second-product', 'sku': 'SECOND', 'pack': {**PACK, 'stock': 1}})
+    invalid=payload(1);invalid['items'].append({'product_id':'second-product','pack_id':'test-pack','quantity':2})
     assert web.post('/api/orders',json=invalid).status_code==409
-    assert db.products.find_one({'id':'test-product'})['stock']==2
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==2
     duplicate=payload();duplicate['items'].append(dict(duplicate['items'][0]))
     q=web.post('/api/cart/quote',json=duplicate).json()
     assert len(q['items'])==1 and q['items'][0]['quantity']==2
@@ -548,16 +923,16 @@ def test_price_tampering_duplicate_lines_and_inventory_rollback(web):
     assert web.post('/api/cart/quote',json=duplicate).status_code==422
 
 
-def test_price_change_requires_confirmation_before_reserving_units(web):
+def test_price_change_requires_confirmation_before_reserving_packs(web):
     checkout_customer(web)
     body = payload(quantity=2, coupon='TEST10')
     preview = web.post('/api/cart/quote', json=body).json()
-    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'price': 150000}})
+    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'pack.price': 150000}})
 
     rejected = web.post('/api/orders', json={**body, 'expected_total': preview['total']})
     assert rejected.status_code == 409
     assert db.orders.count_documents({}) == 0
-    assert db.products.find_one({'id': PRODUCT['id']})['stock'] == PRODUCT['stock']
+    assert db.products.find_one({'id': PRODUCT['id']})['pack']['stock'] == PACK['stock']
     assert db.coupons.find_one({'code': 'TEST10'})['used'] == 0
 
     updated = web.post('/api/cart/quote', json=body).json()
@@ -565,86 +940,150 @@ def test_price_change_requires_confirmation_before_reserving_units(web):
     accepted = web.post('/api/orders', json={**body, 'expected_total': updated['total']})
     assert accepted.status_code == 201
     assert accepted.json()['total'] == updated['total']
-    assert db.products.find_one({'id': PRODUCT['id']})['stock'] == PRODUCT['stock'] - 2
+    assert db.products.find_one({'id': PRODUCT['id']})['pack']['stock'] == PACK['stock'] - 2
     assert db.coupons.find_one({'code': 'TEST10'})['used'] == 1
 
 
-def test_cancel_restores_stock_of_an_archived_model(web):
+def test_cancel_restores_stock_without_resuming_a_paused_pack(web):
     checkout_customer(web)
-    cancelled = web.post('/api/orders', json=payload(2)).json()
-    payable = web.post('/api/orders', json=payload()).json()
-    manager = TestClient(app)
+    first = web.post('/api/orders', json=payload(quantity=2)).json()
+    second = web.post('/api/orders', json=payload()).json()
+    manager = browser()
     admin(manager)
-    assert manager.delete('/api/admin/products/test-product').status_code == 200
-    assert web.post(f"/api/orders/{cancelled['id']}/cancel").status_code == 200
-    product = manager.get('/api/admin/products/test-product').json()
-    assert product['stock'] == 2 and not product['active']
-    assert web.get('/api/products/test-product').status_code == 404
+    url = '/api/admin/products/test-product'
+    product = manager.get(url).json()
+    paused = manager.put(url, json={**product, 'images': [], 'pack': {**product['pack'], 'enabled': False}})
+    assert paused.status_code == 200 and paused.json()['pack']['enabled'] is False
+    assert web.post(f"/api/orders/{first['id']}/cancel").status_code == 200
+    product = manager.get(url).json()
+    assert product['pack']['stock'] == 2 and product['pack']['enabled'] is False
+    assert web.get('/api/products/test-product').status_code == 200
+    assert web.get('/api/products?in_stock=true').json()['total'] == 0
+    assert web.get('/api/products?sale=true').json()['total'] == 0
     assert web.post('/api/cart/quote', json=payload()).status_code == 409
-    assert web.post(f"/api/orders/{payable['id']}/pay").status_code == 200
-    assert web.post(f"/api/payments/development/{payable['id']}").json()['status'] == 'paid'
+    assert web.post('/api/orders', json=payload()).status_code == 409
+    assert web.post(f"/api/orders/{second['id']}/pay").status_code == 200
+    assert web.post(f"/api/payments/development/{second['id']}").json()['status'] == 'paid'
+    # Older management clients may update a price without knowing about the pause flag.
+    pack = {key: value for key, value in product['pack'].items() if key != 'enabled'}
+    edited = manager.put(url, json={**product, 'pack': {**pack, 'price': 90000}}).json()
+    assert edited['pack']['enabled'] is False
+    resumed = manager.put(url, json={**edited, 'pack': {**edited['pack'], 'enabled': True}})
+    assert resumed.status_code == 200
+    quoted = web.post('/api/cart/quote', json=payload()).json()['items'][0]
+    assert quoted['pack_id'] == PACK['id'] and quoted['available_quantity'] == 2
 
 
 def test_restock_leaves_room_to_restore_reserved_inventory(web):
-    from backend.schemas import MAX_UNIT_STOCK
+    from backend.schemas import MAX_PACK_STOCK
 
     checkout_customer(web)
     order = web.post('/api/orders', json=payload()).json()
-    manager = TestClient(app)
+    manager = browser()
     admin(manager)
     url = '/api/admin/products/test-product'
     product = manager.get(url).json()
-    assert manager.put(url, json={**product, 'stock': MAX_UNIT_STOCK}).status_code == 422
-    assert manager.put(url, json={**product, 'stock': MAX_UNIT_STOCK - 1}).status_code == 200
+    product['images'] = []
+    rejected = manager.put(url, json={**product, 'pack': {**product['pack'], 'stock': MAX_PACK_STOCK}})
+    assert rejected.status_code == 422
+    accepted = manager.put(url, json={**product, 'pack': {**product['pack'], 'stock': MAX_PACK_STOCK - 1}})
+    assert accepted.status_code == 200
     assert web.post(f"/api/orders/{order['id']}/cancel").status_code == 200
-    assert manager.get(url).json()['stock'] == MAX_UNIT_STOCK
+    restored = manager.get(url).json()
+    assert restored['pack']['stock'] == MAX_PACK_STOCK
+    assert manager.put(url, json=restored).status_code == 200
 
 
-def test_admin_configures_retail_pricing_and_checkout_captures_specifications(web):
-    manager = TestClient(app)
+def test_admin_configures_a_fixed_pack_and_checkout_uses_its_snapshot(web):
+    manager = browser()
     admin(manager)
-    url = '/api/admin/products/test-product'
-    product = manager.get(url).json()
-    draft = {**product, 'stock': 12, 'price': 850000, 'compare_price': 0, 'weight_mg': 1750, 'size': ''}
-    for field, invalid in [('weight_mg', 1.75), ('karat', 25), ('price', 0), ('stock', -1)]:
-        assert manager.put(url, json={**draft, field: invalid}).status_code == 422
-    assert manager.put(url, json=draft).status_code == 200
+    product_url = '/api/admin/products/test-product'
+    db.products.update_one({'id': PRODUCT['id']}, {'$unset': {'pack': ''}})
+    visible = web.get('/api/products/test-product').json()
+    assert visible['id'] == PRODUCT['id'] and visible.get('pack') is None and visible['price'] == 0
+
+    customer = checkout_customer(web)
+    assert web.post('/api/orders', json=payload()).status_code == 409
+    retail = {**payload(), 'items': [{'product_id': PRODUCT['id'], 'variant_id': 'test-l', 'quantity': 1}]}
+    assert web.post('/api/orders', json=retail).status_code == 422
+
+    product = manager.get(product_url).json()
+    product['images'] = []
+    draft = {**PACK, 'stock': 12, 'price': 850000, 'compare_price': 0}
+    invalid = {**draft, 'parts': [{'color': 'مشکی', 'size': 'M', 'quantity': 0}]}
+    assert manager.put(product_url, json={**product, 'pack': invalid}).status_code == 422
+    saved = manager.put(product_url, json={**product, 'pack': draft})
+    assert saved.status_code == 200, saved.text
+    pack = saved.json()['pack']
+    assert pack['piece_count'] == 5 and pack['id'] != draft['id']
     assert web.get('/api/products?min_price=850000&max_price=850000').json()['total'] == 1
     assert web.get('/api/products?max_price=849999').json()['total'] == 0
-    assert web.get('/api/catalogue/filters').json() == {'karats': [18]}
+    for quantity in (1, 2, 12):
+        response = web.post('/api/cart/quote', json=payload(quantity, pack['id']))
+        assert response.status_code == 200, response.text
+        line = response.json()['items'][0]
+        assert line['quantity'] == quantity and line['piece_count'] == 5
+        assert line['parts'] == PACK['parts'] and line['line_total'] == 850000 * quantity
+    assert web.post('/api/cart/quote', json=payload(13, pack['id'])).status_code == 409
+
+    response = web.post('/api/orders', json=payload(2, pack['id']))
+    assert response.status_code == 201, response.text
+    order_id = response.json()['id']
+    reserved = manager.get(product_url).json()
+    assert reserved['pack']['stock'] == 10 and reserved['variants'] == PRODUCT['variants']
+    parts = [{**pack['parts'][0], 'quantity': 6}]
+    assert manager.put(product_url, json={**reserved, 'pack': {**reserved['pack'], 'parts': parts}}).status_code == 409
+    # Pricing can be edited without invalidating the pack or the reserved receipt.
+    repriced = manager.put(product_url, json={**reserved, 'pack': {**reserved['pack'], 'price': 900000}})
+    assert repriced.status_code == 200 and repriced.json()['pack']['id'] == pack['id']
+    assert web.post(f'/api/orders/{order_id}/cancel').status_code == 200
+    cancelled = manager.get(product_url).json()
+    assert cancelled['pack']['stock'] == 12
+    revised = manager.put(product_url, json={**cancelled, 'pack': {**cancelled['pack'], 'parts': parts}})
+    assert revised.status_code == 200 and revised.json()['pack']['id'] != pack['id']
+    assert web.post('/api/cart/quote', json=payload(1, pack['id'])).status_code == 409
+    snapshot = db.orders.find_one({'id': order_id, 'user_id': customer['id']})['items'][0]
+    assert snapshot['price'] == 850000 and snapshot['parts'] == PACK['parts']
+
+
+@pytest.mark.parametrize('parts, expected_parts, facets', [
+    ([{'color': ' ', 'size': None}], [], {'colors': [], 'sizes': []}),
+    ([{'color': ' مشکی '}, {'size': ' M '}], [{'color': 'مشکی'}, {'size': 'M'}], {'colors': ['مشکی'], 'sizes': ['M']}),
+])
+def test_pack_can_be_saved_and_ordered_with_optional_composition(web, parts, expected_parts, facets):
+    manager = browser()
+    admin(manager)
+    url = '/api/admin/products/test-product'
+    product = manager.get(url).json()
+    draft = {'price': 100000, 'stock': 3, 'parts': parts}
+    response = manager.put(url, json={**product, 'images': [], 'pack': draft})
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    pack = saved['pack']
+    assert pack['parts'] == expected_parts and 'piece_count' not in pack
+    assert web.get('/api/catalogue/filters').json() == facets
+
+    updated = manager.put(url, json={**saved, 'pack': {**pack, 'parts': list(reversed(expected_parts))}})
+    assert updated.status_code == 200 and updated.json()['pack']['id'] == pack['id']
 
     checkout_customer(web)
-    for quantity in (1, 2, 12):
-        quote = web.post('/api/cart/quote', json=payload(quantity, price=850000)).json()
-        line = quote['items'][0]
-        assert line['quantity'] == quantity and line['weight_mg'] == 1750
-        assert line['size'] == '' and line['line_total'] == 850000 * quantity
-    assert web.post('/api/cart/quote', json=payload(13)).status_code == 409
-    response = web.post('/api/orders', json=payload(2, price=850000))
-    assert response.status_code == 201, response.text
-    order = response.json()
-    reserved = manager.get(url).json()
-    assert reserved['stock'] == 10
-    assert manager.put(url, json={**reserved, 'weight_mg': 1800}).status_code == 409
-    assert manager.put(url, json={**reserved, 'price': 900000}).status_code == 200
-    assert web.post(f"/api/orders/{order['id']}/cancel").status_code == 200
-    after = manager.get(url).json()
-    assert after['stock'] == 12
-    assert manager.put(url, json={**after, 'weight_mg': 1800}).status_code == 200
-    receipt = web.get(f"/api/orders/{order['id']}").json()['items'][0]
-    assert (receipt['price'], receipt['weight_mg'], receipt['karat'], receipt['sku']) == (
-        850000, 1750, 18, PRODUCT['sku'],
-    )
+    order = web.post('/api/orders', json=payload(2, pack['id']))
+    assert order.status_code == 201, order.text
+    item = order.json()['items'][0]
+    assert item['parts'] == list(reversed(expected_parts)) and 'piece_count' not in item
+    assert item['quantity'] == 2 and item['line_total'] == 200000
+    assert manager.get(url).json()['pack']['stock'] == 1
 
-def test_concurrent_last_unit_is_sold_once(web):
+
+def test_concurrent_last_pack_is_sold_once(web):
     user=checkout_customer(web)
-    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'stock': 1}})
+    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'pack.stock': 1}})
     def place(_):
         try:return checkout(CheckoutInput(**payload()),user)['id']
         except Exception:return None
     with ThreadPoolExecutor(max_workers=6) as pool:orders=list(pool.map(place,range(6)))
     assert sum(o is not None for o in orders)==1
-    assert db.products.find_one({'id':'test-product'})['stock']==0
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==0
     assert db.orders.count_documents({})==1
 
 
@@ -652,10 +1091,10 @@ def test_admin_stale_inventory_edit_is_rejected(web):
     admin(web)
     product=web.get('/api/admin/products/test-product').json()
     # Mimic a purchase after an admin opened the editor.
-    db.products.update_one({'id':'test-product'},{'$inc':{'stock':-1,'revision':1}})
+    db.products.update_one({'id':'test-product'},{'$inc':{'pack.stock':-1,'revision':1}})
     product['images']=[]
     assert web.put('/api/admin/products/test-product',json=product).status_code==409
-    product['revision']+=1;product['stock']=2
+    product['revision']+=1;product['pack']['stock']=2
     response=web.put('/api/admin/products/test-product',json=product)
     assert response.status_code==200,response.text
     assert web.delete('/api/admin/products/test-product').status_code==200
@@ -663,30 +1102,48 @@ def test_admin_stale_inventory_edit_is_rejected(web):
     assert web.get('/api/admin/products/test-product').status_code==200
 
 
-@pytest.mark.parametrize('sale_kind', ['pack', 'variant'])
-def test_legacy_orders_can_still_cancel_and_restore_their_original_stock(web, sale_kind):
+def test_reserved_variant_identity_cannot_change_before_cancellation(web):
+    from backend.schemas import Variant
+
     user = checkout_customer(web)
-    image = '/media/zarrin-ring.webp'
-    product_id = 'legacy-product'
-    legacy = {**PRODUCT, 'id': product_id, 'sku': 'LEGACY', 'slug': 'legacy',
-              'catalog_kind': 'legacy', 'active': False}
-    item = {'product_id': product_id, f'{sale_kind}_id': 'legacy-unit', 'image': image,
-            'quantity': 1, 'price': 100000, 'line_total': 100000}
-    db.products.insert_one({**legacy, 'pack': {'id': 'legacy-unit', 'stock': 1},
-                            'variants': [{'id': 'legacy-unit', 'stock': 1}]})
-    db.orders.insert_one({
+    order = {
         'id': 'legacy-order', 'number': 'LEGACY001', 'user_id': user['id'], 'phone': user['phone'],
         'idempotency_key': 'legacy-order-idempotency', 'status': 'pending', 'created_at': now(),
         'expires_at': now() + timedelta(minutes=30), 'address': ADDRESS, 'coupon': '',
-        'items': [item], 'total': 185000, 'payment': None,
-    })
-    assert web.get('/api/products/legacy').status_code == 404
-    assert web.get('/api/orders/legacy-order').json()['items'] == [item]
+        'items': [{'product_id': PRODUCT['id'], 'variant_id': 'test-l', 'color': 'مشکی', 'size': 'L',
+                   'quantity': 1, 'price': 100000, 'line_total': 100000}],
+        'total': 185000, 'payment': None,
+    }
+    db.products.update_one({'id': PRODUCT['id']}, {'$inc': {'variants.0.stock': -1, 'revision': 1}})
+    db.orders.insert_one(order)
     assert web.post('/api/orders/legacy-order/pay').status_code == 200
-    assert web.post('/api/orders/legacy-order/cancel').status_code == 200
-    restored = db.products.find_one({'id': product_id})
-    assert restored['pack']['stock'] == (2 if sale_kind == 'pack' else 1)
-    assert restored['variants'][0]['stock'] == (2 if sale_kind == 'variant' else 1)
+    admin(web)
+    product=web.get('/api/admin/products/test-product').json()
+    product['images']=[]
+    product['variants'][0]['color']='آبی'
+    assert web.put('/api/admin/products/test-product',json=product).status_code==409
+    product['variants'][0]['color']='مشکی'
+    product['variants'][0]['size']='XL'
+    assert web.put('/api/admin/products/test-product',json=product).status_code==409
+    product['variants'][0]['size']='L'
+    stock_limit = Variant.model_json_schema()['properties']['stock']['maximum']
+    product['variants'][0]['stock'] = stock_limit
+    assert web.put('/api/admin/products/test-product', json=product).status_code == 422
+    product['variants'][0]['stock'] = stock_limit - 1
+    # A different, unreserved variation can still be maintained.
+    product['variants'][1]['size']='XL'
+    product['variants'][1]['stock'] = stock_limit
+    saved=web.put('/api/admin/products/test-product',json=product)
+    assert saved.status_code==200,saved.text
+    assert web.patch('/api/admin/orders/'+order['id'],json={'status':'cancelled'}).status_code==200
+    product=web.get('/api/admin/products/test-product').json()
+    assert product['variants'][0]['stock'] == stock_limit
+    assert product['variants'][1]['stock'] == stock_limit
+    assert product['pack']['stock']==PACK['stock']
+    assert (product['variants'][0]['color'],product['variants'][0]['size'])==('مشکی','L')
+    product['variants'][0]['color']='آبی'
+    assert web.put('/api/admin/products/test-product',json=product).status_code==200
+
 
 def test_minio_upload_public_images_private_files_and_reject_html(web):
     admin(web)
@@ -707,6 +1164,212 @@ def test_minio_upload_public_images_private_files_and_reject_html(web):
     assert web.post('/api/admin/media',files={'file':('photo.png',image.getvalue(),'image/png')}).status_code==401
 
 
+def test_media_upload_respects_palette_transparency_and_camera_orientation(web):
+    admin(web)
+    palette = Image.new('P', (12, 8), 1)
+    palette.putpalette([0, 0, 0, 255, 0, 0] + [0] * 762)
+    palette.paste(0, (0, 0, 5, 8))
+    png = io.BytesIO()
+    palette.save(png, 'PNG', transparency=0)
+    portrait = io.BytesIO()
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new('RGB', (24, 12), 'blue').save(portrait, 'JPEG', exif=exif)
+
+    for name, original, kind in [('cutout.png', png, 'image/png'), ('portrait.jpg', portrait, 'image/jpeg')]:
+        uploaded = web.post('/api/admin/media', files={'file': (name, original.getvalue(), kind)})
+        assert uploaded.status_code == 201, uploaded.text
+        encoded = web.get(uploaded.json()['url'])
+        assert encoded.status_code == 200
+        with Image.open(io.BytesIO(encoded.content)) as converted:
+            if name == 'cutout.png':
+                assert converted.convert('RGBA').getpixel((0, 0))[3] == 0
+                assert converted.convert('RGBA').getpixel((11, 0))[3] == 255
+            else:
+                assert converted.size == (12, 24)
+
+
+@pytest.mark.parametrize('empty', [True, False])
+def test_media_library_accepts_valid_zip_archives_and_keeps_them_private(web, empty):
+    import zipfile
+
+    admin(web)
+    archive_bytes = io.BytesIO()
+    with zipfile.ZipFile(archive_bytes, 'w') as archive:
+        if not empty:
+            archive.writestr('readme.txt', 'Archive sample')
+    content = archive_bytes.getvalue()
+    uploaded = web.post('/api/admin/media', files={'file': ('archive.zip', content, 'application/zip')})
+    assert uploaded.status_code == 201, uploaded.text
+    media = uploaded.json()
+    assert media['type'] == 'application/zip' and not media['public']
+    assert web.get(media['url']).content == content
+    truncated = web.post('/api/admin/media', files={'file': ('archive.zip', content[:-8], 'application/zip')})
+    assert truncated.status_code == 415
+    web.post('/api/auth/logout')
+    assert web.get(media['url']).status_code == 401
+
+
+def test_download_distinguishes_missing_media_from_temporarily_unavailable_storage(web, monkeypatch):
+    admin(web)
+    uploaded = web.post('/api/admin/media', files={'file': ('sample.pdf', b'%PDF-1.4\nTest', 'application/pdf')})
+    assert uploaded.status_code == 201, uploaded.text
+    media = uploaded.json()
+
+    def unavailable(*args, **kwargs):
+        raise OSError('Storage temporarily unavailable')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, 'get_object', unavailable)
+        error = web.get(media['url'])
+        assert error.status_code == 503
+        assert error.headers['cache-control'] == 'no-store'
+
+    assert web.get(media['url']).status_code == 200
+    missing_id = str(uuid4())
+    db.media.insert_one({**media, 'id': missing_id, 'key': f'{missing_id}.pdf'})
+    assert web.get(f'/api/media/{missing_id}/content').status_code == 404
+
+
+@pytest.mark.parametrize('committed', [False, True])
+def test_media_upload_reconciles_an_interrupted_database_write(web, monkeypatch, committed):
+    from pymongo.collection import Collection
+    from pymongo.errors import AutoReconnect
+
+    manager = browser(raise_server_exceptions=False)
+    admin(manager)
+    original_insert = Collection.insert_one
+    attempted = []
+
+    def interrupt(collection, document, *args, **kwargs):
+        if collection != db.media:
+            return original_insert(collection, document, *args, **kwargs)
+        attempted.append(document)
+        if committed:
+            original_insert(collection, document, *args, **kwargs)
+        raise AutoReconnect('Test database connection interrupted')
+
+    monkeypatch.setattr(Collection, 'insert_one', interrupt)
+    content = b'%PDF-1.4\nSample upload'
+    result = manager.post('/api/admin/media', files={'file': ('sample.pdf', content, 'application/pdf')})
+    assert len(attempted) == 1
+    media = attempted[0]
+    if committed:
+        assert result.status_code == 201, result.text
+        assert manager.get(media['url']).content == content
+    else:
+        assert result.status_code == 503, result.text
+        assert manager.get(media['url']).status_code == 404
+        assert list(storage.list_objects(config.minio_bucket, prefix=media['key'])) == []
+
+
+def test_product_gallery_accepts_only_public_images_from_the_media_library(web):
+    admin(web)
+    media = web.post('/api/admin/media', files={'file': ('attachment.pdf', b'%PDF-1.4\n', 'application/pdf')}).json()
+    endpoint = '/api/admin/products'
+    candidate = {**PRODUCT, 'slug': 'gallery-product', 'sku': 'GALLERY-NEW', 'images': [media['url']]}
+    assert web.post(endpoint, json=candidate).status_code == 422
+    path = f"{endpoint}/{PRODUCT['id']}"
+    stored = web.get(path).json()
+    assert web.put(path, json={**stored, 'images': [media['url']]}).status_code == 422
+    assert web.get(path).json() == stored
+
+    image = io.BytesIO()
+    Image.new('RGB', (8, 8), 'green').save(image, 'PNG')
+    uploaded = web.post('/api/admin/media', files={'file': ('photo.png', image.getvalue(), 'image/png')}).json()
+    assert web.put(path, json={**stored, 'images': [uploaded['url']]}).status_code == 200
+
+
+def test_public_site_content_rejects_private_and_missing_media(web):
+    admin(web)
+    stored = web.get('/api/store').json()
+    pdf = web.post('/api/admin/media', files={'file': ('private.pdf', b'%PDF-1.4\nSample', 'application/pdf')})
+    assert pdf.status_code == 201, pdf.text
+    private = pdf.json()['url']
+    missing = f'/api/media/{uuid4()}/content'
+
+    settings_path = '/api/admin/settings'
+    changed = {**stored, 'support_phone': stored['support_phone'] or '09121112222'}
+    for media_fields in ({'hero_image': private}, {'logo': missing}, {'editorial_images': [private]}):
+        assert web.put(settings_path, json={**changed, **media_fields}).status_code == 422
+        assert web.get('/api/store').json() == stored
+
+    sections = '/api/admin/about/sections'
+    image = {'type': 'image', 'config': {'image_url': '/media/zarrin-hero-new.png'}}
+    created = web.post(sections, json=image)
+    assert created.status_code == 201, created.text
+    section_path = sections + '/' + created.json()['id']
+    try:
+        assert web.put(section_path, json={**image, 'config': {'image_url': private}}).status_code == 422
+        team = {'type': 'team_members', 'config': {'members': [{'name': 'Team member', 'image_url': missing}]}}
+        assert web.post(sections, json=team).status_code == 422
+        public_about = web.get('/api/about').json()['sections']
+        assert next(row for row in public_about if row['id'] == created.json()['id'])['config']['image_url'] == image['config']['image_url']
+    finally:
+        web.delete(section_path)
+
+
+def test_about_sections_append_after_deletion_creates_an_ordering_gap(web):
+    admin(web)
+    endpoint = '/api/admin/about/sections'
+    created = []
+
+    def add_section(title):
+        response = web.post(endpoint, json={'type': 'text', 'config': {'title': title}})
+        assert response.status_code == 201, response.text
+        section = response.json()
+        created.append(section['id'])
+        return section
+
+    try:
+        removed = add_section('Removed section')
+        last = add_section('Last existing section')
+        assert web.delete(f"{endpoint}/{removed['id']}").status_code == 200
+        added = add_section('New section')
+        assert added['sort_order'] == last['sort_order'] + 1
+        shown = web.get('/api/about').json()['sections']
+        assert [row['id'] for row in shown if row['id'] in created] == [last['id'], added['id']]
+    finally:
+        for section_id in created:
+            web.delete(f'{endpoint}/{section_id}')
+
+
+def test_about_footer_selection_preserves_page_content_and_visibility(web):
+    admin(web)
+    endpoint = '/api/admin/about/sections'
+    created = []
+
+    def public_ids(path):
+        return [row['id'] for row in web.get(path).json()['sections'] if row['id'] in created]
+
+    try:
+        for title in ('First section', 'Second section', 'Page only'):
+            section = web.post(endpoint, json={'config': {'title': title}})
+            assert section.status_code == 201, section.text
+            created.append(section.json()['id'])
+
+        first, second, page_only = created
+        assert public_ids('/api/about?footer=true') == []
+        for section_id in (second, first):
+            visible = web.patch(f'{endpoint}/{section_id}/footer', json={'show_in_footer': True})
+            assert visible.status_code == 200 and visible.json()['show_in_footer'] is True
+        assert public_ids('/api/about?footer=true') == [first, second]
+        assert public_ids('/api/about') == created
+
+        hidden = web.put(f'{endpoint}/{first}', json={'is_active': False, 'config': {'title': 'First section'}})
+        assert hidden.status_code == 200 and hidden.json()['show_in_footer'] is True
+        assert public_ids('/api/about?footer=true') == [second]
+
+        assert web.patch(f'{endpoint}/{second}/footer', json={'show_in_footer': False}).status_code == 200
+        assert public_ids('/api/about?footer=true') == []
+        assert public_ids('/api/about') == [second, page_only]
+
+        login(web)
+        assert web.patch(f'{endpoint}/{page_only}/footer', json={'show_in_footer': True}).status_code == 403
+    finally:
+        db.about_sections.delete_many({'id': {'$in': created}})
+
+
 def test_catalogue_filter_coupon_validation_and_wishlist(web):
     assert web.get('/api/products?category=test-category').json()['total']==1
     assert web.get('/api/products?min_price=100001').json()['total']==0
@@ -722,11 +1385,64 @@ def test_catalogue_filter_coupon_validation_and_wishlist(web):
     assert web.get('/api/me/wishlist').json()==[]
 
 
+def test_coupon_expiry_round_trips_in_a_format_the_store_and_admin_can_read(web):
+    admin(web)
+    coupon = {'code': 'DATED', 'percent': 10, 'expires_at': '20991231T233000+0330'}
+    created = web.post('/api/admin/coupons', json=coupon)
+    assert created.status_code == 201, created.text
+    assert created.json()['expires_at'] == '2099-12-31T20:00:00+00:00'
+    rows = web.get('/api/admin/coupons', params={'q': 'DATED', 'status': 'usable', 'page': 1}).json()
+    assert rows['total'] == 1
+    assert web.post('/api/cart/quote', json=payload(coupon='DATED')).status_code == 200
+
+    updated = web.put(f"/api/admin/coupons/{created.json()['id']}", json={**coupon, 'expires_at': '2099-12-31T06:00:00-08:00'})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()['expires_at'] == '2099-12-31T14:00:00+00:00'
+
+
+@pytest.mark.parametrize('field', ['min_total', 'max_discount', 'usage_limit'])
+def test_coupon_writes_reject_values_outside_the_database_integer_range(web, field):
+    manager = browser(raise_server_exceptions=False)
+    admin(manager)
+    endpoint = '/api/admin/coupons'
+    current = {'code': 'SIZEBOUND', 'percent': 10, field: 2**63 - 1}
+    created = manager.post(endpoint, json=current)
+    assert created.status_code == 201, created.text
+    assert created.json()[field] == 2**63 - 1
+
+    invalid = {**current, field: 2**63}
+    assert manager.post(endpoint, json={**invalid, 'code': 'TOOLARGE'}).status_code == 422
+    path = f"{endpoint}/{created.json()['id']}"
+    assert manager.put(path, json=invalid).status_code == 422
+    assert db.coupons.find_one({'code': 'SIZEBOUND'})[field] == 2**63 - 1
+    assert db.coupons.find_one({'code': 'TOOLARGE'}) is None
+
+
+@pytest.mark.parametrize('expiry', ['2000-01-01T00:00:00', 'unknown'])
+def test_unusable_legacy_coupon_expiry_does_not_break_cart_quotes(web, expiry):
+    db.coupons.update_one({'code': 'TEST10'}, {'$set': {'expires_at': expiry}})
+    assert web.post('/api/cart/quote', json=payload(coupon='TEST10')).status_code == 422
+
+
 def test_catalogue_search_matches_persian_and_arabic_letters_and_digits(web):
     db.products.update_one({'id': PRODUCT['id']}, {'$set': {'name': 'هودی کد ۱۲۳', 'sku': 'ITEM-۱۲۳'}})
     for query in ('هودي كد ١٢٣', 'هودی کد 123', 'ITEM-123', 'ITEM-۱۲۳'):
         result = web.get('/api/products', params={'q': query}).json()
         assert [item['id'] for item in result['items']] == [PRODUCT['id']]
+
+
+def test_product_lookup_distinguishes_matching_slug_and_product_id(web):
+    other_product = {**PRODUCT, 'id': 'different-product', 'sku': 'OTHER-1', 'slug': PRODUCT['id']}
+    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'slug': 'different-slug'}})
+    db.products.insert_one(other_product)
+    endpoint = '/api/products/' + PRODUCT['id']
+    assert web.get(endpoint, params={'by': 'slug'}).json()['id'] == other_product['id']
+    assert web.get(endpoint, params={'by': 'id'}).json()['id'] == PRODUCT['id']
+    assert web.get('/api/products/different-slug').json()['id'] == PRODUCT['id']
+
+    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'active': False}})
+    assert web.get(endpoint, params={'by': 'id'}).status_code == 404
+    assert web.get(endpoint, params={'by': 'slug'}).json()['id'] == other_product['id']
 
 
 def test_catalogue_recovers_from_a_stale_page_with_its_filters_intact(web):
@@ -742,10 +1458,79 @@ def test_catalogue_recovers_from_a_stale_page_with_its_filters_intact(web):
     assert [item['id'] for item in stale['items']] == [PRODUCT['id']]
 
 
+def test_health_returns_unavailable_for_a_missing_bucket_or_database(web, monkeypatch):
+    from types import SimpleNamespace
+    from pymongo.errors import ConnectionFailure
+    from backend import main
+
+    assert storage.bucket_exists(config.minio_bucket)
+    assert web.get('/api/health').json()['status'] == 'ok'
+
+    with monkeypatch.context() as patch:
+        patch.setattr(main.health_storage, 'bucket_exists', lambda _: False)
+        response = web.get('/api/health')
+        assert response.status_code == 503
+        assert response.headers['cache-control'] == 'no-store'
+        assert response.json() == {
+            'status': 'degraded', 'database': 'ok', 'storage': 'unavailable', 'environment': 'test',
+        }
+
+    def ping_fails(_):
+        raise ConnectionFailure('simulated outage')
+
+    monkeypatch.setattr(main, 'client', SimpleNamespace(admin=SimpleNamespace(command=ping_fails)))
+    response = web.get('/api/health')
+    assert response.status_code == 503
+    assert response.json() == {
+        'status': 'degraded', 'database': 'unavailable', 'storage': 'ok', 'environment': 'test',
+    }
+
+
+def test_deployment_normalizes_origins_to_the_values_sent_by_browsers():
+    from backend.config import Settings
+
+    settings = Settings(
+        app_origin=' HTTPS://Store.Example:443/ , https://store.example, http://[0:0::1]:3000 ',
+        api_public_url=' https://Callback.Example:443/ ',
+    )
+    settings.validate_deployment()
+    assert settings.allowed_origins == ['https://store.example', 'http://[::1]:3000']
+    assert settings.app_origin == 'https://store.example'
+    assert settings.api_public_url == 'https://callback.example'
+    settings.validate_deployment()
+    assert settings.allowed_origins == ['https://store.example', 'http://[::1]:3000']
+
+
+@pytest.mark.parametrize('origin', ['https://example.test:bad', 'https://example.test:65536', 'https://example.test:0', 'https://example.test/path'])
+def test_deployment_rejects_invalid_public_origins(origin):
+    from backend.config import Settings
+
+    with pytest.raises(RuntimeError, match='plain HTTP'):
+        Settings(app_origin=origin).validate_deployment()
+
+
 def test_production_rejects_development_integrations():
     from backend.config import Settings
     settings=Settings(app_env='production',app_origin='https://store.example',api_public_url='https://store.example',seed_demo=False)
     with pytest.raises(RuntimeError,match='Development'):settings.validate_deployment()
+
+
+def test_integration_configuration_trims_credentials_and_rejects_a_blank_merchant():
+    from backend.config import Settings
+
+    settings = Settings(
+        sms_provider='farazsms', farazsms_api_key='  sample-key  ',
+        farazsms_line_number=' 90008361 ', farazsms_otp_variable=' code ',
+        payment_provider='zarinpal', zarinpal_merchant_id='  sample-merchant  ',
+    )
+    settings.validate_deployment()
+    assert settings.farazsms_api_key == 'sample-key'
+    assert settings.farazsms_line_number == '90008361'
+    assert settings.farazsms_otp_variable == 'code'
+    assert settings.zarinpal_merchant_id == 'sample-merchant'
+
+    with pytest.raises(RuntimeError, match='ZARINPAL_MERCHANT_ID'):
+        Settings(payment_provider='zarinpal', zarinpal_merchant_id='  ').validate_deployment()
 
 
 def test_initialize_preserves_existing_admin_when_env_credentials_change(web,monkeypatch):
@@ -799,7 +1584,6 @@ def test_create_additional_admin_and_preserve_existing_credentials(web):
     finally:
         if created:
             db.users.delete_one({'_id':created['_id']})
-            db.sessions.delete_many({'user_id':created['id']})
 
 
 def test_create_admin_does_not_promote_customer(web):
@@ -821,13 +1605,13 @@ def set_customer_credentials(web,username='zarrin.fan',email='fan@example.com',p
 def test_customer_username_email_login_normalization_and_secret_filtering(web):
     account=login(web)
     assert not account['has_password']
-    old_cookie=web.cookies.get('zarrin_session')
+    old_cookie=web.cookies.get(ACCESS_COOKIE)
     response=web.put('/api/me/credentials',json={'username':'  Zarrin.Fan  ','email':' FAN@Example.com ','new_password':'customer-password-123'})
     assert response.status_code==200,response.text
     assert response.json()['username']=='zarrin.fan' and response.json()['email']=='fan@example.com'
     assert response.json()['has_password'] and 'password_hash' not in response.text
     assert response.json()['id']==account['id'] and response.json()['role']=='customer'
-    assert web.cookies.get('zarrin_session')!=old_cookie
+    assert web.cookies.get(ACCESS_COOKIE)!=old_cookie
     stored=db.users.find_one({'id':account['id']})
     assert stored['password_hash']!='customer-password-123'
     for identifier in ['zarrin.fan','ZARRIN.FAN','fan@example.com',' FAN@EXAMPLE.COM ']:
@@ -844,10 +1628,10 @@ def test_customer_username_email_login_normalization_and_secret_filtering(web):
 
 def test_credential_changes_require_current_password_and_revoke_other_sessions(web):
     account=set_customer_credentials(web)
-    other=TestClient(app)
+    other=browser()
     assert other.post('/api/auth/login',json={'email':'fan@example.com','password':'customer-password-123'}).status_code==200
-    from backend.security import digest
-    old_session=db.sessions.find_one({'token_hash':digest(other.cookies.get('zarrin_session'))})
+    from backend.security import issue_tokens
+    from fastapi import Response
     original=db.users.find_one({'id':account['id']})
     body={'username':'new.fan','email':'new@example.com','new_password':'new-customer-password-123','current_password':'wrong-password'}
     failed=web.put('/api/me/credentials',json=body)
@@ -855,9 +1639,16 @@ def test_credential_changes_require_current_password_and_revoke_other_sessions(w
     changed=web.put('/api/me/credentials',json={**body,'current_password':'customer-password-123'})
     assert changed.status_code==200,changed.text
     assert other.get('/api/me').status_code==401
-    # A login already in flight may persist an old session after revocation.
-    db.sessions.insert_one(old_session)
-    assert other.get('/api/me').status_code==401
+    assert other.post('/api/auth/refresh').status_code==401
+    # A login that read the old password hash can finish after the credentials change.
+    late_login = Response()
+    issue_tokens(original, late_login)
+    late_cookies = '; '.join(
+        value.decode().split(';', 1)[0]
+        for key, value in late_login.raw_headers if key == b'set-cookie'
+    )
+    assert other.get('/api/me', headers={'Cookie': late_cookies}).status_code==401
+    assert other.post('/api/auth/refresh', headers={'Cookie': late_cookies}).status_code==401
     assert web.get('/api/me').json()['username']=='new.fan'
     web.cookies.clear()
     assert web.post('/api/auth/login',json={'identifier':'new.fan','password':'customer-password-123'}).status_code==401
@@ -888,7 +1679,7 @@ def test_password_reset_keeps_the_code_when_account_changes_concurrently(web, mo
     assert conflict.status_code == 409
     assert db.otps.find_one({'phone': phone}) is not None
     assert web.post('/api/auth/login', json=current_password).status_code == 200
-    other = TestClient(app)
+    other = browser()
     assert other.post('/api/auth/login', json=current_password).status_code == 200
     changed = web.put('/api/me/password/reset', json=reset)
     assert changed.status_code == 200, changed.text
@@ -900,9 +1691,24 @@ def test_password_reset_keeps_the_code_when_account_changes_concurrently(web, mo
     assert other.post('/api/auth/login', json={**current_password, 'password': new_password}).status_code == 200
 
 
+@pytest.mark.parametrize('legacy_hash', [None, ''])
+def test_customer_without_a_password_can_add_one_to_a_legacy_account(web, legacy_hash):
+    account = login(web)
+    db.users.update_one({'id': account['id']}, {'$set': {'password_hash': legacy_hash}})
+    assert web.get('/api/me').json()['has_password'] is False
+    updated = web.put('/api/me/credentials', json={
+        'username': 'legacy.customer', 'new_password': 'first-customer-password-123',
+    })
+    assert updated.status_code == 200, updated.text
+    assert updated.json()['has_password'] is True
+    assert web.post('/api/auth/login', json={
+        'identifier': 'legacy.customer', 'password': 'first-customer-password-123',
+    }).status_code == 200
+
+
 def test_login_identifiers_are_unique_and_optional_fields_are_not_empty_strings(web):
     first=set_customer_credentials(web)
-    other=TestClient(app);second=login(other,'09123334444')
+    other=browser();second=login(other,'09123334444')
     for body in [{'username':'ZARRIN.FAN','email':'other@example.com'},{'username':'other.fan','email':'FAN@EXAMPLE.COM'}]:
         response=other.put('/api/me/credentials',json={**body,'new_password':'other-password-123'})
         assert response.status_code==409,response.text
@@ -932,14 +1738,14 @@ def test_password_login_failure_is_generic_and_does_not_create_session(web,state
     if state=='disabled':changes.update({'disabled':True,'password_hash':PasswordHasher().hash('customer-password-123')})
     if state=='invalid-hash':changes['password_hash']='invalid-hash'
     db.users.update_one({'id':account['id']},{'$set':changes})
-    web.cookies.clear();before=db.sessions.count_documents({})
+    web.cookies.clear();before=db.refresh_tokens.count_documents({})
     failed=web.post('/api/auth/login',json={'identifier':'login.user','password':'customer-password-123'})
     missing=web.post('/api/auth/login',json={'identifier':'unknown.user','password':'customer-password-123'})
     assert failed.status_code==missing.status_code==401
     assert failed.json()['detail'].startswith('نام کاربری، ایمیل یا رمز عبور نادرست است.')
     assert missing.json()['detail'].startswith('نام کاربری، ایمیل یا رمز عبور نادرست است.')
     assert '۴ تلاش دیگر' in failed.json()['detail'] and '۳ تلاش دیگر' in missing.json()['detail']
-    assert db.sessions.count_documents({})==before
+    assert db.refresh_tokens.count_documents({})==before
     assert web.get('/api/me').status_code==401
 
 
@@ -989,7 +1795,6 @@ def test_admin_username_email_login_and_customer_role_isolation(web):
     finally:
         if created:
             db.users.delete_one({'_id':created['_id']})
-            db.sessions.delete_many({'user_id':created['id']})
 
 
 def test_admin_cli_can_set_identifiers_explicitly_without_resetting_password(web):
@@ -1005,29 +1810,107 @@ def test_admin_cli_can_set_identifiers_explicitly_without_resetting_password(web
         db.users.replace_one({'_id':original['_id']},original)
 
 
+def test_admin_payment_queue_reuses_verification_and_keeps_unfinished_payments_open(web, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(config, 'payment_provider', 'zarinpal')
+    monkeypatch.setattr(config, 'zarinpal_merchant_id', 'test-merchant')
+    calls = []
+    settled = False
+
+    def gateway(url, **options):
+        operation = url.rsplit('/', 1)[1]
+        calls.append(operation)
+        match operation:
+            case 'request.json':
+                result = {'data': {'code': 100, 'authority': 'QUEUE-AUTH'}}
+            case 'verify.json':
+                assert options['json']['amount'] == 1850000
+                result = {'data': {'code': 100, 'ref_id': 123456}} if settled else {'errors': {'code': -51}}
+            case 'inquiry.json':
+                result = {'data': {'code': 100, 'status': 'IN_BANK'}}
+            case _:
+                raise AssertionError(operation)
+        return httpx.Response(200, json=result, request=httpx.Request('POST', url))
+
+    monkeypatch.setattr(httpx, 'post', gateway)
+    checkout_customer(web)
+    waiting = web.post('/api/orders', json=payload()).json()
+    order_id = waiting['id']
+    other_order = web.post('/api/orders', json=payload()).json()
+    queue_url = '/api/admin/orders/payment-queue'
+    recheck_url = f'/api/admin/orders/{order_id}/verify-payment'
+    assert web.get(queue_url).status_code == 403
+    assert web.post(recheck_url).status_code == 403
+    assert web.post(f'/api/orders/{order_id}/pay').status_code == 200
+    admin(web)
+
+    queued = web.get(queue_url).json()['items']
+    assert [row['id'] for row in queued] == [order_id]
+    assert queued[0]['payment_review']['state'] == 'waiting'
+    assert 'QUEUE-AUTH' not in json.dumps(queued)
+    assert web.post(f"/api/admin/orders/{other_order['id']}/verify-payment").status_code == 404
+
+    review = web.post(recheck_url).json()
+    assert review['state'] == 'unconfirmed' and review['gateway_status'] == 'IN_BANK'
+    assert review['last_checked_at']
+    assert db.orders.find_one({'id': order_id})['status'] == 'verifying'
+    queued = web.get(queue_url).json()
+    assert queued['total'] == 1
+    retry_at = review['retry_at']
+    assert retry_at and queued['items'][0]['payment_review']['retry_at'] == retry_at
+    for _ in range(10):
+        retry = web.post(recheck_url)
+        assert retry.status_code == 200 and retry.json()['retry_at'] == retry_at
+    assert calls == ['request.json', 'verify.json', 'inquiry.json']
+
+    db.orders.update_one({'id': order_id}, {'$set': {'verification_started': now() - timedelta(minutes=2)}})
+    settled = True
+    review = web.post(recheck_url).json()
+    assert review['state'] == 'confirmed' and review['ref_id'] == '123456'
+    assert review['retry_at'] is None
+    assert not review['can_recheck']
+    assert web.get(queue_url).json()['total'] == 0
+    assert web.get(f'/api/admin/orders/{order_id}').json()['status'] == 'paid'
+
+
 def test_gateway_verifies_server_amount_and_is_idempotent(web,monkeypatch):
     import httpx
     import backend.main as main
     monkeypatch.setattr(config,'payment_provider','zarinpal')
     monkeypatch.setattr(config,'zarinpal_merchant_id','test-merchant')
+    monkeypatch.setattr(config, 'zarinpal_sandbox', True)
     checkout_customer(web);order=web.post('/api/orders',json=payload()).json();calls=[]
     monkeypatch.setattr(main, 'dispatch_order_sms', lambda: None)
     monkeypatch.setattr(config, 'sms_provider', 'farazsms')
-    manager = TestClient(app)
+    manager = browser()
     admin(manager)
     set_sms_patterns(manager, paid='pattern-paid')
     def gateway(url,**kwargs):
+        assert kwargs['headers']['Accept'] == 'application/json'
         calls.append((url,kwargs['json']))
         result={'code':100,'authority':'TEST-AUTH'} if '/request.' in url else {'code':100,'ref_id':123456}
         return httpx.Response(200,json={'data':result},request=httpx.Request('POST',url))
     monkeypatch.setattr(httpx,'post',gateway)
-    assert web.post(f"/api/orders/{order['id']}/pay").status_code==200
-    assert calls[0][1]['amount']==1850000
+    payment = web.post(f"/api/orders/{order['id']}/pay")
+    assert payment.status_code == 200
+    assert payment.json()['url'] == 'https://sandbox.zarinpal.com/pg/StartPay/TEST-AUTH'
+    assert calls[0][0] == 'https://sandbox.zarinpal.com/pg/v4/payment/request.json'
+    assert calls[0][1]['amount'] == 1850000 and calls[0][1]['currency'] == 'IRR'
     assert web.get(f"/api/payments/callback/{order['id']}?Authority=FAKE&Status=OK",follow_redirects=False).status_code==404
     assert db.order_sms.count_documents({}) == 0
-    assert web.get(f"/api/payments/callback/{order['id']}?Authority=TEST-AUTH&Status=OK",follow_redirects=False).status_code==303
-    assert calls[1][1]['amount']==1850000
-    assert db.orders.find_one({'id':order['id']})['status']=='paid'
+    returned = browser().get(
+        f"/api/payments/callback/{order['id']}?Authority=TEST-AUTH&Status=OK",
+        follow_redirects=False,
+    )
+    assert returned.status_code == 303
+    assert returned.headers['location'] == f"{config.app_origin}/account/orders/{order['id']}?payment=success"
+    assert calls[1] == (
+        'https://sandbox.zarinpal.com/pg/v4/payment/verify.json',
+        {'merchant_id': 'test-merchant', 'authority': 'TEST-AUTH', 'amount': 1850000},
+    )
+    paid = db.orders.find_one({'id': order['id']})
+    assert paid['status'] == 'paid' and paid['payment']['ref_id'] == '123456'
     web.get(f"/api/payments/callback/{order['id']}?Authority=TEST-AUTH&Status=OK",follow_redirects=False)
     assert len(calls)==2
     assert db.order_sms.count_documents({'order_id': order['id'], 'event': 'paid', 'recipient': order['phone']}) == 1
@@ -1056,22 +1939,116 @@ def test_expired_payment_worker_leaves_new_claim_intact(web, monkeypatch, late_r
     assert saved['payment_started_at'] == next_started.replace(microsecond=next_started.microsecond // 1000 * 1000)
 
 
-def test_gateway_timeout_keeps_stock_reserved_until_reconciled(web,monkeypatch):
+@pytest.mark.parametrize('late_result', ['failed', 'paid'])
+def test_expired_verification_worker_leaves_new_claim_intact(web, monkeypatch, late_result):
+    import httpx
+
+    checkout_customer(web)
+    order = web.post('/api/orders', json=payload(coupon='TEST10')).json()
+    monkeypatch.setattr(config, 'payment_provider', 'zarinpal')
+    order_id = order['id']
+    db.orders.update_one({'id': order_id}, {'$set': {
+        'payment': {'provider': 'zarinpal', 'authority': 'VERIFY-CLAIM'},
+        'expires_at': now() - timedelta(minutes=1),
+        'status': 'verifying',
+        'verification_started': now() - timedelta(minutes=4),
+    }})
+    next_started = now() + timedelta(minutes=2)
+
+    def delayed_gateway(url, **options):
+        db.orders.update_one({'id': order_id}, {'$set': {'verification_started': next_started}})
+        if late_result == 'paid':
+            return httpx.Response(200, json={'data': {'code': 100, 'ref_id': 123}})
+        if '/inquiry.' in url:
+            return httpx.Response(200, json={'data': {'code': 100, 'status': 'FAILED'}})
+        return httpx.Response(200, json={'errors': {'code': -51}})
+
+    monkeypatch.setattr(httpx, 'post', delayed_gateway)
+    checked = web.post(f'/api/orders/{order_id}/verify-payment')
+    assert checked.status_code == 200
+    assert checked.json()['status'] == 'verifying'
+    assert not checked.json()['payment'].get('retryable')
+    assert 'ref_id' not in checked.json()['payment']
+    assert db.products.find_one({'id': PRODUCT['id']})['pack']['stock'] == 2
+    assert db.coupons.find_one({'code': 'TEST10'})['used'] == 1
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'invalid-reference'])
+def test_uncertain_gateway_result_keeps_stock_reserved_until_reconciled(web, monkeypatch, failure):
     import httpx
     from backend.main import reconcile_payments
     monkeypatch.setattr(config,'payment_provider','zarinpal')
     checkout_customer(web);order=web.post('/api/orders',json=payload()).json()
     db.orders.update_one({'id':order['id']},{'$set':{'payment':{'authority':'TEST-AUTH','provider':'zarinpal','url':'https://sandbox.zarinpal.com'},'expires_at':now()+timedelta(minutes=1)}})
-    def timeout(*args,**kwargs):raise httpx.ReadTimeout('test timeout')
-    monkeypatch.setattr(httpx,'post',timeout)
+    def uncertain(url, **kwargs):
+        if failure == 'timeout':
+            raise httpx.ReadTimeout('test timeout')
+        return httpx.Response(200, json={'data': {'code': 100, 'ref_id': True}}, request=httpx.Request('POST', url))
+
+    monkeypatch.setattr(httpx, 'post', uncertain)
     web.get(f"/api/payments/callback/{order['id']}?Authority=TEST-AUTH&Status=OK",follow_redirects=False)
     assert db.orders.find_one({'id':order['id']})['status']=='verifying'
     db.orders.update_one({'id':order['id']},{'$set':{'expires_at':now()-timedelta(minutes=1),'verification_started':now()-timedelta(minutes=2)}})
     expire_orders()
-    assert db.products.find_one({'id':'test-product'})['stock']==2
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==2
     def success(url,**kwargs):return httpx.Response(200,json={'data':{'code':101,'ref_id':654321}},request=httpx.Request('POST',url))
     monkeypatch.setattr(httpx,'post',success);reconcile_payments()
     assert db.orders.find_one({'id':order['id']})['status']=='paid'
+
+
+def test_reconciliation_reaches_waiting_orders_past_the_first_batch(web, monkeypatch):
+    from backend import payments
+
+    monkeypatch.setattr(config, 'payment_provider', 'zarinpal')
+    clock = now()
+    monkeypatch.setattr(payments, 'now', lambda: clock)
+    db.orders.insert_many([
+        {
+            'id': f'reconcile-{index}', 'number': f'RECONCILE-{index}',
+            'user_id': 'reconcile-customer', 'idempotency_key': str(index),
+            'status': 'verifying', 'verification_started': clock - timedelta(minutes=5),
+            'payment': {'provider': 'zarinpal', 'authority': f'AUTH-{index}'},
+        }
+        for index in range(51)
+    ])
+    attempted = set()
+
+    def uncertain(order):
+        attempted.add(order['id'])
+        raise ValueError('Verification remains uncertain')
+
+    monkeypatch.setattr(payments, 'verify_gateway_payment', uncertain)
+    payments.reconcile_payments()
+    assert len(attempted) == 50
+    clock += timedelta(minutes=2)
+    payments.reconcile_payments()
+    assert len(attempted) == 51
+
+
+def test_order_expiry_runs_while_gateway_reconciliation_is_waiting(web, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from backend import main
+
+    async def check_workers():
+        reconciling = asyncio.Event()
+        expired = asyncio.Event()
+        release_gateway = asyncio.Event()
+
+        async def run_job(job, *args):
+            if job is main.reconcile_payments:
+                reconciling.set()
+                await release_gateway.wait()
+            elif job is main.expire_orders:
+                expired.set()
+
+        monkeypatch.setattr(main, 'run_in_threadpool', run_job)
+        monkeypatch.setattr(main, 'client', SimpleNamespace(close=lambda: None))
+        async with main.lifespan(main.app):
+            await asyncio.wait_for(reconciling.wait(), timeout=1)
+            await asyncio.wait_for(expired.wait(), timeout=1)
+
+    asyncio.run(check_workers())
 
 
 def test_video_upload_supports_seeking_and_validates_ranges(web):
@@ -1087,6 +2064,10 @@ def test_video_upload_supports_seeking_and_validates_ranges(web):
     assert web.get(media['url'],headers={'Range':'bytes=-5'}).content==content[-5:]
     assert web.get(media['url'],headers={'Range':'bytes=9999-'}).status_code==416
     assert web.get(media['url'],headers={'Range':'bytes=0-1,5-6'}).status_code==416
+    oversized_range = web.get(media['url'], headers={'Range': f'bytes={"9" * 32}-'})
+    assert oversized_range.status_code == 416
+    assert oversized_range.headers['content-range'] == f'bytes */{len(content)}'
+    assert oversized_range.headers['cache-control'] == 'no-store'
 
 
 def test_store_music_upload_public_playback_and_retryable_removal(web, monkeypatch):
@@ -1157,7 +2138,7 @@ def test_addresses_edit_default_ownership_and_checkout_save(web):
     edited={**ADDRESS,'city':'کرج','postal_code':'۱۲۳۴۵۶۷۸۹۰'}
     result=web.put('/api/me/addresses/'+address['id'],json=edited)
     assert result.status_code==200 and result.json()['postal_code']=='1234567890'
-    other=TestClient(app);login(other,'09123334444')
+    other=browser();login(other,'09123334444')
     assert other.put('/api/me/addresses/'+address['id'],json=ADDRESS).status_code==404
     assert other.put('/api/me/addresses/'+address['id']+'/default').status_code==404
     assert other.delete('/api/me/addresses/'+address['id']).status_code==404
@@ -1176,9 +2157,17 @@ def test_addresses_edit_default_ownership_and_checkout_save(web):
     assert web.post('/api/me/addresses',json=ADDRESS).status_code==422
 
 
+def test_checkout_normalizes_a_formatted_recipient_phone(web):
+    checkout_customer(web)
+    body = {**payload(), 'address': {**ADDRESS, 'phone': '+۹۸ ۹۱۲-۱۱۱-۲۲۲۲'}}
+    result = web.post('/api/orders', json=body)
+    assert result.status_code == 201, result.text
+    assert result.json()['address']['phone'] == ADDRESS['phone']
+
+
 def test_concurrent_address_deletion_cannot_leave_a_dangling_default(web, monkeypatch):
     account = checkout_customer(web)
-    other = TestClient(app, cookies=web.cookies)
+    other = browser(cookies=web.cookies)
     collection_type = type(db.users)
     update_one = collection_type.update_one
     removed = []
@@ -1215,7 +2204,7 @@ def test_concurrent_address_deletion_cannot_leave_a_dangling_default(web, monkey
 def test_farazsms_delivery_normalization_and_no_code_leak(web,monkeypatch,provider_status):
     import httpx
     import backend.main as main
-    manager = TestClient(app)
+    manager = browser()
     admin(manager)
     set_sms_patterns(manager, otp='approved-pattern')
     monkeypatch.setattr(config,'sms_provider','farazsms')
@@ -1267,7 +2256,7 @@ def test_missing_live_otp_pattern_does_not_send_or_create_code(web, monkeypatch)
 @pytest.mark.parametrize('failure',['business','http','timeout','invalid-json','unexpected-body'])
 def test_farazsms_failure_removes_code_without_leaking_details(web,monkeypatch,failure):
     import httpx
-    manager = TestClient(app)
+    manager = browser()
     admin(manager)
     set_sms_patterns(manager, otp='approved-pattern')
     monkeypatch.setattr(config,'sms_provider','farazsms')
@@ -1323,8 +2312,11 @@ def test_gateway_failure_retry_creates_new_authority_and_live_host(web,monkeypat
     monkeypatch.setattr(config,'payment_provider','zarinpal')
     monkeypatch.setattr(config,'zarinpal_sandbox',False)
     checkout_customer(web);order=web.post('/api/orders',json=payload()).json();oid=order['id'];requests=[]
+    gateway_operations = []
+
     def gateway(url,**kwargs):
         assert url.startswith('https://payment.zarinpal.com/pg/v4/payment/')
+        gateway_operations.append(url.rsplit('/', 1)[-1])
         if '/inquiry.' not in url:assert kwargs['json']['amount']==1850000
         if '/request.' in url:
             requests.append(kwargs['json']);body={'data':{'code':100,'authority':'AUTH'+str(len(requests))}}
@@ -1333,10 +2325,13 @@ def test_gateway_failure_retry_creates_new_authority_and_live_host(web,monkeypat
         return httpx.Response(200,json=body,request=httpx.Request('POST',url))
     monkeypatch.setattr(httpx,'post',gateway)
     first=web.post(f'/api/orders/{oid}/pay');assert first.status_code==200
-    assert first.json()['url']=='https://www.zarinpal.com/pg/StartPay/AUTH1'
+    assert first.json()['url']=='https://payment.zarinpal.com/pg/StartPay/AUTH1'
     assert requests[0]['callback_url']==config.api_public_url+f'/api/payments/callback/{oid}'
-    web.get(f'/api/payments/callback/{oid}?Authority=AUTH1&Status=NOK',follow_redirects=False)
+    callback = web.get(f'/api/payments/callback/{oid}?Authority=AUTH1&Status=NOK', follow_redirects=False)
+    assert callback.headers['cache-control'] == 'no-store'
+    assert callback.headers['referrer-policy'] == 'no-referrer'
     result=web.get('/api/orders/'+oid).json();assert result['status']=='pending' and result['payment']['retryable']
+    assert gateway_operations == ['request.json', 'inquiry.json']
 
     with monkeypatch.context() as patch:
         attempts = []
@@ -1357,6 +2352,46 @@ def test_gateway_failure_retry_creates_new_authority_and_live_host(web,monkeypat
     assert web.get(f'/api/payments/callback/{oid}?Authority=AUTH1&Status=OK',follow_redirects=False).status_code==404
 
 
+def test_unpaid_development_order_can_start_live_payment_and_reuse_its_authority(web, monkeypatch):
+    import httpx
+
+    checkout_customer(web)
+    order = web.post('/api/orders', json=payload()).json()
+    order_id = order['id']
+    pay_url = f'/api/orders/{order_id}/pay'
+    assert web.post(pay_url).json()['url'] == f'/payment/{order_id}'
+    previous = db.orders.find_one({'id': order_id})['payment']
+    assert previous['provider'] == 'development'
+
+    monkeypatch.setattr(config, 'payment_provider', 'zarinpal')
+    monkeypatch.setattr(config, 'zarinpal_sandbox', False)
+    requests = []
+
+    def gateway(url, **kwargs):
+        requests.append(url)
+        return httpx.Response(
+            200, json={'data': {'code': 100, 'authority': 'LIVE-AUTHORITY'}},
+            request=httpx.Request('POST', url),
+        )
+
+    monkeypatch.setattr(httpx, 'post', gateway)
+    expected = {'url': 'https://payment.zarinpal.com/pg/StartPay/LIVE-AUTHORITY'}
+    assert web.post(pay_url).json() == expected
+    assert web.post(f'/api/payments/development/{order_id}').status_code == 404
+    saved = db.orders.find_one({'id': order_id})
+    assert saved['payment']['authority'] == 'LIVE-AUTHORITY'
+    assert saved['payment']['provider'] == 'zarinpal'
+
+    # Reuse a live authority even when it was stored with the previous host.
+    db.orders.update_one(
+        {'id': order_id},
+        {'$set': {'payment.url': 'https://www.zarinpal.com/pg/StartPay/LIVE-AUTHORITY'}},
+    )
+    assert web.post(pay_url).json() == expected
+    assert requests == ['https://payment.zarinpal.com/pg/v4/payment/request.json']
+    assert db.products.find_one({'id': PRODUCT['id']})['pack']['stock'] == 2
+
+
 def test_expired_bank_payment_is_checked_even_without_callback(web,monkeypatch):
     import httpx
     from backend.main import reconcile_payments
@@ -1365,11 +2400,11 @@ def test_expired_bank_payment_is_checked_even_without_callback(web,monkeypatch):
     db.orders.update_one({'id':oid},{'$set':{'payment':{'provider':'zarinpal','authority':'LATE-AUTH','url':'https://sandbox.zarinpal.com'},'expires_at':now()-timedelta(minutes=1)}})
     expire_orders()
     assert db.orders.find_one({'id':oid})['status']=='pending'
-    assert db.products.find_one({'id':'test-product'})['stock']==2
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==2
     def gateway(url,**kwargs):return httpx.Response(200,json={'data':{'code':100,'ref_id':876543}},request=httpx.Request('POST',url))
     monkeypatch.setattr(httpx,'post',gateway);reconcile_payments()
     assert db.orders.find_one({'id':oid})['status']=='paid'
-    assert db.products.find_one({'id':'test-product'})['stock']==2
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==2
 
 
 def test_unsuccessful_expired_payment_restores_inventory_after_verification(web,monkeypatch):
@@ -1379,33 +2414,71 @@ def test_unsuccessful_expired_payment_restores_inventory_after_verification(web,
     checkout_customer(web);order=web.post('/api/orders',json=payload(coupon='TEST10')).json();oid=order['id']
     db.orders.update_one({'id':oid},{'$set':{'payment':{'provider':'zarinpal','authority':'UNPAID','url':'https://sandbox.zarinpal.com'},'expires_at':now()-timedelta(minutes=1)}})
     def gateway(url,**kwargs):
-        body={'data':{'code':100,'status':'FAILED'}} if '/inquiry.' in url else {'errors':{'code':-51}}
-        return httpx.Response(200,json=body,request=httpx.Request('POST',url))
+        if '/inquiry.' in url:
+            return httpx.Response(200, json={'data': {'code': 100, 'status': 'FAILED'}}, request=httpx.Request('POST', url))
+        return httpx.Response(422, json={'errors': {'code': -51}}, request=httpx.Request('POST', url))
     monkeypatch.setattr(httpx,'post',gateway);reconcile_payments();expire_orders();expire_orders()
     assert db.orders.find_one({'id':oid})['status']=='expired'
-    assert db.products.find_one({'id':'test-product'})['stock']==3
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==3
     assert db.coupons.find_one({'code':'TEST10'})['used']==0
 
 
-@pytest.mark.parametrize('gateway_state',['IN_BANK','PAID','UNKNOWN'])
-def test_unfinished_bank_payment_cannot_be_retried_or_cancelled(web,monkeypatch,gateway_state):
+@pytest.mark.parametrize(('gateway_state', 'callback_status'), [
+    ('IN_BANK', 'NOK'), ('PAID', 'NOK'), ('VERIFIED', ''), ('UNKNOWN', 'unexpected'),
+])
+def test_unfinished_bank_payment_cannot_be_retried_or_cancelled(web, monkeypatch, gateway_state, callback_status):
     import httpx
     monkeypatch.setattr(config,'payment_provider','zarinpal')
     checkout_customer(web);order=web.post('/api/orders',json=payload(coupon='TEST10')).json();oid=order['id']
     db.orders.update_one({'id':oid},{'$set':{'payment':{'provider':'zarinpal','authority':'ACTIVE','url':'https://sandbox.zarinpal.com'}}})
+    calls = []
+
     def gateway(url,**kwargs):
+        calls.append(url.rsplit('/', 1)[-1])
         body={'data':{'code':100,'status':gateway_state}} if '/inquiry.' in url else {'errors':{'code':-51}}
         return httpx.Response(200,json=body,request=httpx.Request('POST',url))
     monkeypatch.setattr(httpx,'post',gateway)
     # Even a forged NOK callback must not permit a second bank charge.
-    result=web.get(f'/api/payments/callback/{oid}?Authority=ACTIVE&Status=NOK',follow_redirects=False)
+    result=web.get(f'/api/payments/callback/{oid}?Authority=ACTIVE&Status={callback_status}',follow_redirects=False)
     assert result.status_code==303
     assert web.get('/api/orders/'+oid).json()['status']=='verifying'
     assert web.post(f'/api/orders/{oid}/pay').status_code==409
     assert web.post(f'/api/orders/{oid}/cancel').status_code==409
     expire_orders()
-    assert db.products.find_one({'id':'test-product'})['stock']==2
+    assert db.products.find_one({'id':'test-product'})['pack']['stock']==2
     assert db.coupons.find_one({'code':'TEST10'})['used']==1
+    assert calls == ['inquiry.json']
+
+
+@pytest.mark.parametrize('gateway_state', ['FAILED', 'IN_BANK'])
+def test_admin_cancellation_checks_the_outstanding_bank_payment(web, monkeypatch, gateway_state):
+    import httpx
+
+    checkout_customer(web)
+    order = web.post('/api/orders', json=payload(coupon='TEST10')).json()
+    db.orders.update_one({'id': order['id']}, {'$set': {
+        'payment': {'provider': 'zarinpal', 'authority': 'ADMIN-CANCEL', 'sandbox': True},
+    }})
+    manager = browser()
+    admin(manager)
+    monkeypatch.setattr(config, 'payment_provider', 'zarinpal')
+    operations = []
+
+    def gateway(url, **kwargs):
+        operation = url.rsplit('/', 1)[-1]
+        operations.append(operation)
+        body = {'data': {'code': 100, 'status': gateway_state}} if operation == 'inquiry.json' else {'errors': {'code': -51}}
+        return httpx.Response(200, json=body, request=httpx.Request('POST', url))
+
+    monkeypatch.setattr(httpx, 'post', gateway)
+    response = manager.patch(f"/api/admin/orders/{order['id']}", json={'status': 'cancelled'})
+    saved = web.get(f"/api/orders/{order['id']}").json()
+    confirmed = gateway_state == 'FAILED'
+    assert response.status_code == (200 if confirmed else 409)
+    assert operations == ['verify.json', 'inquiry.json']
+    assert saved['status'] == ('cancelled' if confirmed else 'verifying')
+    assert db.products.find_one({'id': PRODUCT['id']})['pack']['stock'] == (3 if confirmed else 2)
+    assert db.coupons.find_one({'code': 'TEST10'})['used'] == (0 if confirmed else 1)
 
 
 def test_failed_request_and_crashed_starter_can_be_retried(web,monkeypatch):
@@ -1428,7 +2501,7 @@ def test_manual_payment_verification_checks_ownership_and_does_not_expose_secret
     monkeypatch.setattr(config,'zarinpal_merchant_id','secret-merchant')
     checkout_customer(web);order=web.post('/api/orders',json=payload()).json();oid=order['id']
     db.orders.update_one({'id':oid},{'$set':{'payment':{'provider':'zarinpal','authority':'AUTH','url':'https://sandbox.zarinpal.com'}}})
-    other=TestClient(app);login(other,'09123334444')
+    other=browser();login(other,'09123334444')
     assert other.post(f'/api/orders/{oid}/verify-payment').status_code==404
     def success(url,**kwargs):return httpx.Response(200,json={'data':{'code':101,'ref_id':777}},request=httpx.Request('POST',url))
     monkeypatch.setattr(httpx,'post',success)
@@ -1437,27 +2510,34 @@ def test_manual_payment_verification_checks_ownership_and_does_not_expose_secret
     assert 'secret-merchant' not in response.text
 
 
-def test_admin_integration_status_and_live_validation(web,monkeypatch):
-    assert web.get('/api/admin/integrations').status_code==401
-    login(web);assert web.get('/api/admin/integrations').status_code==403
+def test_deployment_readiness_is_unavailable_through_the_admin_api(web, monkeypatch):
+    from backend.order_sms import load_otp_pattern_code
+    from backend.readiness import integration_status
+
     admin(web)
+    assert web.get('/api/admin/integrations').status_code == 404
     monkeypatch.setattr(config,'sms_provider','farazsms')
     monkeypatch.setattr(config,'farazsms_api_key','hidden-api-key')
     monkeypatch.setattr(config,'zarinpal_merchant_id','hidden-merchant')
-    assert web.get('/api/admin/integrations').json()['sms'] == {
+    assert integration_status(config, load_otp_pattern_code())['sms'] == {
         'provider': 'farazsms', 'configured': False, 'live': False, 'template': '',
     }
     set_sms_patterns(web, otp='approved-pattern')
-    response=web.get('/api/admin/integrations');data=response.json()
-    assert response.status_code==200 and not data['ready_for_live']
+    data = integration_status(config, load_otp_pattern_code())
+    assert not data['ready_for_live']
     assert data['sms']=={'provider':'farazsms','configured':True,'live':True,'template':'approved-pattern'}
-    assert 'hidden-api-key' not in response.text and 'hidden-merchant' not in response.text
+    assert 'hidden-api-key' not in json.dumps(data) and 'hidden-merchant' not in json.dumps(data)
     assert 'hidden-api-key' not in web.get('/api/store').text
     from backend.config import Settings
     settings=Settings(app_env='production',app_origin='https://store.example',api_public_url='https://store.example',seed_demo=False,
         sms_provider='farazsms',farazsms_api_key='test',payment_provider='zarinpal',zarinpal_merchant_id='test',zarinpal_sandbox=True)
     with pytest.raises(RuntimeError,match='SANDBOX'):settings.validate_deployment()
-    settings.zarinpal_sandbox=False;settings.validate_deployment()
+    settings.zarinpal_sandbox=False
+    settings.jwt_secret=None
+    with pytest.raises(RuntimeError, match='JWT_SECRET'):settings.validate_deployment()
+    from pydantic import SecretStr
+    settings.jwt_secret=SecretStr(os.urandom(32).hex())
+    settings.validate_deployment()
     settings.api_public_url='http://store.example'
     with pytest.raises(RuntimeError,match='HTTPS'):settings.validate_deployment()
 
@@ -1508,7 +2588,7 @@ def test_admin_catalogue_coupon_and_store_changes_reach_the_storefront(web):
     product=created.json();pid=product['id']
     assert web.get('/api/products?category='+cid).json()['total']==1
     assert web.delete('/api/admin/categories/'+cid).status_code==409
-    product['price']=110000
+    product['pack']['price']=110000
     assert web.put('/api/admin/products/'+pid,json=product).status_code==200
     assert web.get('/api/products/new-test-product').json()['price']==110000
 
@@ -1534,9 +2614,94 @@ def test_admin_catalogue_coupon_and_store_changes_reach_the_storefront(web):
     assert web.get('/api/products/new-test-product').status_code==404
 
 
+def test_admin_settings_persist_home_category_selection(web):
+    admin(web)
+    path = '/api/admin/settings'
+    original = web.get('/api/store').json()
+    assert original['home_category_ids'] is None
+    selected = ['hoodie', 'clothing']
+    try:
+        updated = web.put(path, json={**original, 'home_category_ids': selected})
+        assert updated.status_code == 200, updated.text
+        assert web.get('/api/store').json()['home_category_ids'] == selected
+
+        legacy = {key: value for key, value in original.items() if key != 'home_category_ids'}
+        assert web.put(path, json=legacy).json()['home_category_ids'] == selected
+        for invalid in (['missing-category'], ['hoodie', 'hoodie'], ['a', 'b', 'c', 'd']):
+            assert web.put(path, json={**original, 'home_category_ids': invalid}).status_code == 422
+        assert web.get('/api/store').json()['home_category_ids'] == selected
+
+        cleared = web.put(path, json={**original, 'home_category_ids': []})
+        assert cleared.status_code == 200, cleared.text
+        assert web.get('/api/store').json()['home_category_ids'] == []
+    finally:
+        assert web.put(path, json=original).status_code == 200
+
+
+def test_admin_settings_publish_and_clear_enamad_embed(web):
+    admin(web)
+    path = '/api/admin/settings'
+    original = web.get('/api/store').json()
+    assert original['enamad_url'] == ''
+
+    try:
+        verification_url = 'https://trustseal.enamad.ir/?id=123&Code=test-code'
+        logo_url = 'https://Trustseal.eNamad.ir/logo.aspx?id=123&amp;Code=test-code'
+        snippet = (
+            f"<a referrerpolicy='origin' target='_blank' href='{verification_url}'>\n"
+            f"  <img referrerpolicy='origin' src='{logo_url}' code='test-code'>\n"
+            '</a>'
+        )
+        escaped_snippet = snippet.replace('<', r'\<').replace('https:', r'https\:').replace('_blank', r'\_blank')
+        for value in (verification_url, logo_url, snippet, escaped_snippet):
+            updated = web.put(path, json={**original, 'enamad_url': value})
+            assert updated.status_code == 200, updated.text
+            assert updated.json()['enamad_url'] == verification_url
+            assert web.get('/api/store').json()['enamad_url'] == verification_url
+
+        for invalid in (
+            'https://trustseal.enamad.ir.evil.example/?id=123&Code=test-code',
+            'https://trustseal.enamad.ir/?id=123',
+            "<a href='javascript:alert(1)'><img src='https://example.com/logo'></a>",
+        ):
+            assert web.put(path, json={**original, 'enamad_url': invalid}).status_code == 422
+        assert web.get('/api/store').json()['enamad_url'] == verification_url
+
+        cleared = web.put(path, json={**original, 'enamad_url': ''})
+        assert cleared.status_code == 200, cleared.text
+        assert web.get('/api/store').json()['enamad_url'] == ''
+    finally:
+        assert web.put(path, json=original).status_code == 200
+
+
+def test_admin_settings_save_instagram_profile_with_or_without_www(web):
+    admin(web)
+    path = '/api/admin/settings'
+    original = web.get('/api/store').json()
+    profile = 'https://www.instagram.com/zarrin_clothingg'
+
+    try:
+        for url in ('https://instagram.com/zarrin_clothingg', profile):
+            saved = web.put(path, json={**original, 'instagram': url})
+            assert saved.status_code == 200, saved.text
+            assert web.get('/api/store').json()['instagram'] == url
+            assert web.get('/api/contact').json()['social_links']['instagram'] == url
+
+        for url in ('http://www.instagram.com/zarrin_clothingg', 'https://www.instagram.com.example.org/zarrin_clothingg'):
+            rejected = web.put(path, json={**original, 'instagram': url})
+            assert rejected.status_code == 422
+        assert web.get('/api/store').json()['instagram'] == profile
+
+        cleared = web.put(path, json={**original, 'instagram': ''})
+        assert cleared.status_code == 200, cleared.text
+        assert web.get('/api/contact').json()['social_links']['instagram'] == ''
+    finally:
+        assert web.put(path, json=original).status_code == 200
+
+
 def test_coupon_cannot_be_renamed_during_checkout_reservation(web, monkeypatch):
     checkout_customer(web)
-    manager = TestClient(app)
+    manager = browser()
     admin(manager)
     coupon = db.coupons.find_one({'id': 'test-coupon'}, {'_id': 0})
     url = f"/api/admin/coupons/{coupon['id']}"
@@ -1595,6 +2760,107 @@ def test_category_appends_to_siblings_after_deletion_leaves_a_gap(web, operation
     assert [category['id'] for category in siblings] == [second, last, added]
 
 
+def test_category_reorder_rolls_back_when_a_write_fails(web, monkeypatch):
+    from pymongo.collection import Collection
+    from pymongo.errors import AutoReconnect
+
+    manager = browser(raise_server_exceptions=False)
+    admin(manager)
+    endpoint = '/api/admin/categories'
+    parent = manager.post(endpoint, json={'name': 'Parent', 'slug': 'reorder-rollback-parent'}).json()['id']
+    first, second = [
+        manager.post(endpoint, json={'name': name, 'slug': f'reorder-rollback-{name.lower()}', 'parent_id': parent}).json()['id']
+        for name in ('First', 'Second')
+    ]
+    ordering = {'parent_id': parent, 'ordered_ids': [second, first]}
+    original_update = Collection.update_one
+
+    def interrupt(collection, query, update, *args, **kwargs):
+        if collection == db.categories and query.get('id') == first and 'sort_order' in update.get('$set', {}):
+            raise AutoReconnect('Test database connection interrupted')
+        return original_update(collection, query, update, *args, **kwargs)
+
+    path = f'{endpoint}/{parent}/children'
+    with monkeypatch.context() as patch:
+        patch.setattr(Collection, 'update_one', interrupt)
+        result = manager.post(f'{endpoint}/reorder', json=ordering)
+    assert [(row['id'], row['sort_order']) for row in manager.get(path).json()] == [(first, 0), (second, 1)]
+    assert result.status_code == 503, result.text
+
+    assert manager.post(f'{endpoint}/reorder', json=ordering).status_code == 200
+    assert [row['id'] for row in manager.get(path).json()] == [second, first]
+
+
+def test_concurrent_category_moves_cannot_create_a_cycle(web, monkeypatch):
+    from threading import Barrier, BrokenBarrierError
+    from backend import admin_catalog
+
+    first_manager, second_manager = browser(), browser()
+    admin(first_manager)
+    admin(second_manager)
+    endpoint = '/api/admin/categories'
+    first = first_manager.post(endpoint, json={'name': 'First', 'slug': 'first-concurrent-move'}).json()['id']
+    second = first_manager.post(endpoint, json={'name': 'Second', 'slug': 'second-concurrent-move'}).json()['id']
+    barrier = Barrier(2)
+    check_parent = admin_catalog._validate_category_parent
+
+    def check_concurrently(category_id, parent_id, rows):
+        check_parent(category_id, parent_id, rows)
+        if category_id in (first, second):
+            try:
+                barrier.wait(timeout=1)
+            except BrokenBarrierError:
+                pass
+
+    monkeypatch.setattr(admin_catalog, '_validate_category_parent', check_concurrently)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_move = pool.submit(first_manager.put, f'{endpoint}/{first}', json={'parent_id': second})
+        second_move = pool.submit(second_manager.put, f'{endpoint}/{second}', json={'parent_id': first})
+        assert sorted([first_move.result().status_code, second_move.result().status_code]) == [200, 400]
+
+    tree = web.get('/api/categories/tree').json()
+    root = next(node for node in tree if node['id'] in (first, second))
+    assert {root['id'], root['children'][0]['id']} == {first, second}
+
+
+def test_product_cannot_be_added_while_its_category_is_deleted(web, monkeypatch):
+    from threading import Event
+    from pymongo.collection import Collection
+
+    creator, remover = browser(), browser()
+    admin(creator)
+    admin(remover)
+    endpoint = '/api/admin/categories'
+    category = creator.post(endpoint, json={'name': 'Temporary', 'slug': 'concurrent-removal-category'}).json()['id']
+    original_find = Collection.find_one
+    checked = Event()
+    allow_delete = Event()
+
+    def wait_after_check(collection, query, *args, **kwargs):
+        row = original_find(collection, query, *args, **kwargs)
+        if collection == db.products and query == {'category_id': category}:
+            checked.set()
+            assert allow_delete.wait(timeout=5)
+        return row
+
+    monkeypatch.setattr(Collection, 'find_one', wait_after_check)
+    body = {'name': 'Temporary product', 'slug': 'concurrent-removal-product', 'sku': 'RACE-DELETE', 'category_id': category}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        deleting = pool.submit(remover.delete, f'{endpoint}/{category}')
+        try:
+            assert checked.wait(timeout=5)
+            adding = pool.submit(creator.post, '/api/admin/products', json=body)
+            try:
+                adding.result(timeout=1)
+            except TimeoutError:
+                pass
+        finally:
+            allow_delete.set()
+        assert deleting.result().status_code == 200
+        assert adding.result().status_code == 422
+    assert db.products.find_one({'sku': body['sku']}) is None
+
+
 def test_category_update_keeps_required_values_and_repairs_legacy_missing_name(web):
     from backend.database import migrate_category_documents
 
@@ -1614,16 +2880,100 @@ def test_category_update_keeps_required_values_and_repairs_legacy_missing_name(w
     assert repaired['id'] == category['id']
 
 
-def test_product_image_edit_keeps_media_and_historical_receipt(web):
-    checkout_customer(web)
-    order = web.post('/api/orders', json=payload()).json()
-    manager = TestClient(app)
-    admin(manager)
+def test_product_rack_visibility_is_opt_in_and_independent_of_its_images(web):
+    admin(web)
+    collection = '/api/admin/products'
+    created = web.post(collection, json={
+        'name': 'لباس رگال', 'slug': 'rack-product', 'sku': 'RACK-1',
+        'category_id': PRODUCT['category_id'],
+        'rack_image': '/media/rack-front.webp', 'rack_side_image': '/media/rack-side.webp',
+    })
+    assert created.status_code == 201, created.text
+    product = created.json()
+    assert product['show_on_rack'] is False
+    url = f"{collection}/{product['id']}"
+
+    def listed(mode):
+        return [item['id'] for item in web.get('/api/products', params={'rack': mode, 'limit': 1}).json()['items']]
+
+    assert listed('selected') == []
+    assert listed('automatic') == [PRODUCT['id']]
+    enabled = web.put(url, json={**product, 'show_on_rack': True})
+    assert enabled.status_code == 200, enabled.text
+    assert listed('selected') == [product['id']]
+    assert web.get(url).json()['show_on_rack'] is True
+
+    legacy_edit = {key: value for key, value in enabled.json().items() if key != 'show_on_rack'}
+    edited = web.put(url, json=legacy_edit)
+    assert edited.status_code == 200 and edited.json()['show_on_rack'] is True
+
+    hidden = web.put(url, json={**edited.json(), 'show_on_rack': False})
+    assert hidden.status_code == 200, hidden.text
+    assert listed('selected') == [] and listed('automatic') == [PRODUCT['id']]
+    detail = web.get('/api/products/rack-product').json()
+    assert detail['show_on_rack'] is False
+    assert detail['rack_image'] == product['rack_image'] and detail['rack_side_image'] == product['rack_side_image']
+
+    unpublished = web.put(url, json={**hidden.json(), 'active': False, 'show_on_rack': True})
+    assert unpublished.status_code == 200, unpublished.text
+    assert listed('selected') == []
+
+
+def test_automatic_rack_filters_exact_categories_before_limiting(web):
+    db.products.insert_many([
+        {
+            **PRODUCT, 'id': f'rack-excluded-{index}', 'slug': f'rack-excluded-{index}',
+            'sku': f'RACK-EXCLUDED-{index}', 'category_id': 'rack-excluded',
+            'created_at': (now() + timedelta(days=1)).isoformat(),
+        }
+        for index in range(7)
+    ])
+    response = web.get('/api/products', params={
+        'rack': 'automatic', 'limit': 6, 'category_ids': [PRODUCT['category_id'], 'rack-eligible'],
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert data['total'] == 1
+    assert [product['id'] for product in data['items']] == [PRODUCT['id']]
+
+
+@pytest.mark.parametrize('field', ['rack_image', 'rack_side_image'])
+def test_product_rack_image_round_trip_and_gallery_cleanup(web, field):
+    admin(web)
     url = '/api/admin/products/test-product'
-    product = manager.get(url).json()
-    assert manager.put(url, json={**product, 'images': ['/media/zarrin-pendant.webp']}).status_code == 200
-    assert web.get('/api/products/test-product').json()['images'] == ['/media/zarrin-pendant.webp']
-    assert web.get(f"/api/orders/{order['id']}").json()['items'][0]['image'] == PRODUCT['images'][0]
+    product = web.get(url).json()
+    product['images'] = ['/media/test.webp']
+
+    png = io.BytesIO()
+    Image.new('RGBA', (8, 8), (20, 90, 45, 80)).save(png, 'PNG')
+    uploaded = web.post('/api/admin/media', files={'file': ('rack.webp.png', png.getvalue(), 'image/png')})
+    assert uploaded.status_code == 201, uploaded.text
+    rack_image = uploaded.json()['url']
+    assert web.put(url, json={**product, field: f'/api/media/{uuid4()}/content'}).status_code == 422
+    assert web.put(url, json={**product, field: 'https://example.com/image.webp'}).status_code == 422
+
+    saved = web.put(url, json={**product, field: rack_image})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['images'] == product['images']
+    assert web.get('/api/products/test-product').json()[field] == rack_image
+
+    legacy = {key: value for key, value in saved.json().items() if key != field}
+    unchanged = web.put(url, json={**legacy, 'price': 90000})
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json()[field] == rack_image
+
+    cleared = web.put(url, json={**unchanged.json(), field: None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()[field] is None
+    assert web.get(rack_image).status_code == 200
+
+    illustrated = web.put(url, json={**cleared.json(), 'images': [rack_image], field: rack_image})
+    assert illustrated.status_code == 200, illustrated.text
+    removed = web.put(url, json={**illustrated.json(), 'images': []})
+    assert removed.status_code == 200, removed.text
+    assert removed.json().get(field) is None
+    assert web.get(rack_image).status_code == 404
+
 
 def test_store_location_coordinates_round_trip_and_validate_as_a_pair(web):
     admin(web)
@@ -1670,17 +3020,162 @@ def test_store_location_coordinates_round_trip_and_validate_as_a_pair(web):
         assert restored.status_code==200,restored.text
 
 
-def test_karat_price_and_stock_filters_use_the_retail_model(web):
-    db.products.insert_many([
-        {**PRODUCT, 'id': 'other-karat', 'slug': 'other-karat', 'sku': 'K22', 'karat': 22},
-        {**PRODUCT, 'id': 'sold-out', 'slug': 'sold-out', 'sku': 'OUT', 'stock': 0},
-    ])
-    filters = {'karat': 18, 'in_stock': 'true', 'min_price': 99000, 'max_price': 100000}
-    result = web.get('/api/products', params=filters).json()
-    assert [item['id'] for item in result['items']] == [PRODUCT['id']]
-    assert web.get('/api/catalogue/filters').json() == {'karats': [18, 22]}
-    old_request = {'items': [{'product_id': PRODUCT['id'], 'pack_id': 'old', 'quantity': 1}]}
-    assert web.post('/api/cart/quote', json=old_request).status_code == 422
+def test_color_and_size_filters_match_one_pack_part_and_stock_matches_the_pack(web):
+    assert web.get('/api/products?color=مشکی&size=M').json()['total']==0
+    assert web.get('/api/products?color=سفید&size=M').json()['total']==1
+    assert web.get('/api/products?color=سفید&size=M&in_stock=true').json()['total']==1
+    assert web.get('/api/products?color=مشکی&size=L&in_stock=true').json()['total']==1
+    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'pack.stock': 0}})
+    assert web.get('/api/products?color=سفید&size=M&in_stock=true').json()['total']==0
+    assert web.get('/api/products?q=test-1').json()['total']==1
+    assert web.get('/api/products?min_price=200000&max_price=100000').status_code==422
+    assert web.get('/api/products?max_price=1000000000').json()['total'] == 1
+    for name in ('min_price', 'max_price'):
+        assert web.get('/api/products', params={name: 10**20}).status_code == 422
+    facets=web.get('/api/catalogue/filters').json()
+    assert set(facets['colors'])=={'مشکی','سفید'} and set(facets['sizes'])=={'L','M','XL'}
+    db.products.update_one({'id':'test-product'},{'$set':{'active':False}})
+    assert web.get('/api/catalogue/filters').json()=={'colors':[],'sizes':[]}
+
+
+def test_admin_activity_counts_new_records_and_accepts_idempotent_receipts(web):
+    counts_url = '/api/admin/activity-counts'
+    assert web.get(counts_url).status_code == 401
+    manager = browser()
+    admin(manager)
+    empty_counts = dict.fromkeys(['orders', 'support', 'contact-messages', 'reviews', 'customers'], 0)
+    db.contact_messages.insert_one({'id': 'legacy-contact', 'status': 'new', 'created_at': now()})
+    assert manager.get(counts_url).json() == empty_counts
+
+    customer = checkout_customer(web)
+    assert '_admin_activity' not in customer
+    assert '_admin_activity' not in web.get('/api/me').json()
+    assert web.get(counts_url).status_code == 403
+    request = payload()
+    order = web.post('/api/orders', json=request).json()
+    assert order['status'] == 'pending' and '_admin_activity' not in order
+    assert web.post('/api/orders', json=request).json()['id'] == order['id']
+    dashboard_lists = [('/api/admin/stats', 'recent_orders'), ('/api/admin/dashboard/orders', 'recent')]
+    for endpoint, key in dashboard_lists:
+        row = next(row for row in manager.get(endpoint).json()[key] if row['id'] == order['id'])
+        assert row['unread_version']
+        assert '_admin_activity' not in row
+    contact = web.post('/api/contact', json={
+        'name': 'مشتری آزمایشی', 'email': 'visitor@example.com', 'message': 'در مورد خرید سؤال دارم.',
+    }).json()
+    customer_row = manager.get('/api/admin/customers').json()[0]
+    assert customer_row['id'] == customer['id']
+    assert manager.get(counts_url).json() == {**empty_counts, 'orders': 1, 'contact-messages': 1, 'customers': 1}
+
+    for section, row in [
+        ('orders', manager.get(f"/api/admin/orders/{order['id']}").json()),
+        ('contact-messages', manager.get(f"/api/admin/contact-messages/{contact['id']}").json()),
+        ('customers', customer_row),
+    ]:
+        assert '_admin_activity' not in row
+        url = f"/api/admin/activity/{section}/{row['id']}/seen"
+        receipt = {'version': row['unread_version']}
+        assert web.post(url, json=receipt).status_code == 403
+        assert manager.post(url, json=receipt).status_code == 204
+        assert manager.post(url, json=receipt).status_code == 204
+    assert manager.get(counts_url).json() == empty_counts
+    assert manager.get(f"/api/admin/contact-messages/{contact['id']}").json()['status'] == 'new'
+    assert 'unread_version' not in manager.get('/api/admin/customers').json()[0]
+    for endpoint, key in dashboard_lists:
+        row = next(row for row in manager.get(endpoint).json()[key] if row['id'] == order['id'])
+        assert 'unread_version' not in row
+
+
+def test_contact_form_applies_both_reply_address_and_client_limits(web):
+    message = {'name': 'مشتری آزمایشی', 'message': 'متن پیام آزمایشی فروشگاه'}
+    path = '/api/contact'
+    for index in range(30):
+        assert web.post(path, json={**message, 'email': f'customer{index // 5}@example.com'}).status_code == 201
+    limited = web.post(path, json={**message, 'email': 'new-customer@example.com'})
+    assert limited.status_code == 429
+    assert int(limited.headers['retry-after']) > 0
+    other = browser(client=('192.0.2.10', 10000))
+    try:
+        assert other.post(path, json={**message, 'email': 'customer0@example.com'}).status_code == 429
+        assert other.post(path, json={**message, 'email': 'new-customer@example.com'}).status_code == 201
+    finally:
+        other.close()
+
+
+def test_contact_edit_rejects_a_stale_revision_for_legacy_messages(web):
+    admin(web)
+    db.contact_messages.insert_one({
+        'id': 'legacy-contact', 'status': 'new', 'created_at': now(), 'admin_note': '',
+    })
+    path = '/api/admin/contact-messages/legacy-contact'
+    first_tab = web.get(path).json()
+    second_tab = web.get(path).json()
+    first_save = web.patch(path, json={
+        'status': 'read', 'admin_note': 'یادداشت نخست', 'revision': first_tab.get('revision', 0),
+    })
+    assert first_save.status_code == 200
+    stale_save = web.patch(path, json={
+        'status': 'replied', 'admin_note': 'یادداشت قدیمی', 'revision': second_tab.get('revision', 0),
+    })
+    assert stale_save.status_code == 409
+    latest = web.get(path).json()
+    assert latest['revision'] == 1
+    assert latest['admin_note'] == 'یادداشت نخست'
+    assert latest['status'] == 'read'
+    assert web.patch(path, json={'status': 'replied', 'revision': latest['revision']}).json()['revision'] == 2
+
+
+def test_admin_activity_is_per_admin_and_tracks_the_displayed_message_and_review_versions(web):
+    checkout_customer(web)
+    order = web.post('/api/orders', json=payload()).json()
+    db.orders.update_one({'id': order['id']}, {'$set': {'status': 'delivered'}})
+    ticket = web.post('/api/me/tickets', json={
+        'kind': 'question', 'subject': 'راهنمای سایز', 'message': 'برای انتخاب سایز راهنمایی می‌خواهم.',
+    }).json()
+    assert 'unread_version' not in ticket and '_admin_activity' not in ticket
+    review_body = {'rating': 5, 'message': 'کیفیت و اندازه مناسبی دارد.'}
+    review_url = '/api/products/test-product/review'
+    review = web.put(review_url, json=review_body).json()
+    assert '_admin_activity' not in review
+
+    manager, other = browser(), browser()
+    admin(manager)
+    second_admin = {'id': str(uuid4()), 'phone': '09127778889', 'name': 'مدیر دوم', 'role': 'admin', 'created_at': now()}
+    second_admin['password_hash'] = db.users.find_one({'phone': config.admin_phone})['password_hash']
+    db.users.insert_one(second_admin)
+    try:
+        assert other.post('/api/auth/admin', json={'phone': second_admin['phone'], 'password': config.admin_password}).status_code == 200
+        counts_url = '/api/admin/activity-counts'
+        ticket_url = f"/api/admin/tickets/{ticket['id']}"
+        seen_url = f"/api/admin/activity/support/{ticket['id']}/seen"
+        first = manager.get(ticket_url).json()['unread_version']
+        assert manager.get(counts_url).json()['support'] == 1
+        assert manager.post(seen_url, json={'version': first}).status_code == 204
+        assert manager.get(counts_url).json()['support'] == 0
+        assert other.get(counts_url).json()['support'] == 1
+
+        for message in ['جزئیات بیشتر را می‌فرستم.', 'رنگ محصول را هم بررسی کنید.']:
+            assert web.post(f"/api/me/tickets/{ticket['id']}/messages", json={'message': message}).status_code == 200
+        assert manager.post(seen_url, json={'version': first}).status_code == 409
+        assert manager.get(counts_url).json()['support'] == 1
+        current = manager.get(ticket_url).json()['unread_version']
+        assert current != first
+        assert manager.post(seen_url, json={'version': current}).status_code == 204
+        assert manager.get(counts_url).json()['support'] == 0
+
+        reviews = '/api/admin/reviews?status=unread'
+        first_review = manager.get(reviews).json()[0]['unread_version']
+        assert web.put(review_url, json=review_body).status_code == 200
+        assert manager.get(reviews).json()[0]['unread_version'] == first_review
+        assert manager.patch(f"/api/admin/reviews/{review['id']}", json={'status': 'approved', 'revision': review['revision']}).status_code == 200
+        assert manager.get(counts_url).json()['reviews'] == 0
+        assert other.get(reviews).json()[0]['status'] == 'approved'
+        assert web.put(review_url, json={**review_body, 'rating': 4}).status_code == 200
+        assert manager.get(reviews).json()[0]['unread_version'] != first_review
+        assert manager.get(counts_url).json()['reviews'] == 1
+    finally:
+        db.users.delete_one({'id': second_admin['id']})
+
 
 def test_private_order_support_reply_and_close_workflow(web):
     assert web.get('/api/me/tickets').status_code==401
@@ -1696,7 +3191,7 @@ def test_private_order_support_reply_and_close_workflow(web):
     db.tickets.update_one({'id':tid},{'$set':{'kind':'return'}})
     summary = web.get('/api/me/tickets').json()[0]
     assert summary['kind']=='order' and 'messages' not in summary
-    other=TestClient(app);login(other,'09123334444')
+    other=browser();login(other,'09123334444')
     assert other.get('/api/me/tickets/'+tid).status_code==404
     assert other.post('/api/me/tickets/'+tid+'/messages',json={'message':'دسترسی غیرمجاز'}).status_code==404
     assert other.get('/api/me/tickets').json()==[]
@@ -1725,7 +3220,7 @@ def test_support_validates_order_ownership_and_rejects_retired_ticket_types(web)
     assert web.post('/api/me/tickets',json={**body,'order_id':''}).status_code==422
     assert web.post('/api/me/tickets',json={**body,'order_id':'missing'}).status_code==404
     assert web.post('/api/me/tickets',json={**body,'subject':'     '}).status_code==422
-    other=TestClient(app);login(other,'09123334444')
+    other=browser();login(other,'09123334444')
     assert other.post('/api/me/tickets',json=body).status_code==404
     assert other.post('/api/me/tickets',json={**body,'kind':'question','order_id':''}).status_code==201
     assert web.post('/api/me/tickets',json=body).status_code==201
@@ -1754,7 +3249,7 @@ def test_verified_buyer_review_moderation_and_editing(web):
     rid=saved.json()['id']
     assert web.get('/api/products/test-product/reviews').json()['count']==0
     assert web.get('/api/admin/reviews').status_code==403
-    other=TestClient(app);login(other,'09123334444')
+    other=browser();login(other,'09123334444')
     assert other.get('/api/me/reviews/test-product').json()['review'] is None
     assert other.put('/api/products/test-product/review',json=body).status_code==403
     admin(other)
@@ -1780,15 +3275,35 @@ def test_verified_buyer_review_moderation_and_editing(web):
     assert web.put('/api/products/test-product/review',json={**body,'rating':6}).status_code==422
 
 
-def test_admin_cannot_log_in_via_customer_otp_and_sessions_expire(web):
+def test_review_moderation_updates_the_latest_change_order(web):
+    checkout_customer(web)
+    customer_id = web.get('/api/me').json()['id']
+    order_id = web.post('/api/orders', json=payload()).json()['id']
+    db.orders.update_one({'id': order_id}, {'$set': {'status': 'delivered'}})
+    earlier = web.put('/api/products/test-product/review', json={
+        'rating': 4, 'message': 'نظرم دربارهٔ این محصول ثبت شده است.',
+    }).json()
+    original_stamp = now() - timedelta(days=2)
+    db.reviews.update_one({'id': earlier['id']}, {'$set': {'updated_at': original_stamp}})
+    db.reviews.insert_one({
+        'id': 'later-review', 'product_id': PRODUCT['id'], 'user_id': 'another-' + customer_id,
+        'name': 'مشتری دوم', 'message': 'دیدگاه جدیدتر مشتری دوم است.', 'rating': 5,
+        'status': 'approved', 'created_at': original_stamp, 'updated_at': now() - timedelta(days=1), 'revision': 1,
+    })
+    admin(web)
+    result = web.patch(f"/api/admin/reviews/{earlier['id']}", json={
+        'status': 'approved', 'revision': earlier['revision'],
+    })
+    assert result.status_code == 200
+    assert result.json()['updated_at'] == result.json()['moderated_at']
+    latest = web.get('/api/admin/reviews?status=approved&sort=newest').json()
+    assert [review['id'] for review in latest] == [earlier['id'], 'later-review']
+
+
+def test_admin_cannot_log_in_via_customer_otp(web):
     code=web.post('/api/auth/otp',json={'phone':config.admin_phone}).json()['development_code']
     assert web.post('/api/auth/verify',json={'phone':config.admin_phone,'code':code}).status_code==403
     assert web.get('/api/admin/products').status_code==401
-    login(web)
-    db.sessions.update_many({}, {'$set':{'expires_at':now()-timedelta(seconds=1)}})
-    assert web.get('/api/me').status_code==401
-    assert web.get('/api/orders').status_code==401
-    assert web.get('/api/me/tickets').status_code==401
 
 
 def test_customer_order_pagination_search_counts_and_privacy(web):
@@ -1844,6 +3359,222 @@ def test_admin_search_reaches_orders_beyond_the_old_500_limit(web):
     assert web.get('/api/admin/orders?page=1&status=invalid').status_code==422
 
 
+def test_admin_excel_exports_all_filtered_orders_with_numeric_amounts(web):
+    checkout_customer(web)
+    order = web.post('/api/orders', json=payload()).json()
+    assert web.get('/api/admin/orders/export').status_code == 403
+    admin(web)
+    db.orders.delete_many({})
+    day = datetime(2026, 1, 7, 9, tzinfo=timezone.utc)
+    variants = [
+        ('ALPHA-1', 'paid', day, 200_000),
+        ('ALPHA-2', 'paid', day, 300_000),
+        ('ALPHA-OTHER-DATE', 'paid', day - timedelta(days=1), 300_000),
+        ('ALPHA-CANCELLED', 'cancelled', day, 300_000),
+        ('ALPHA-LOW', 'paid', day, 100_000),
+        ('OTHER-SEARCH', 'paid', day, 300_000),
+        ('PRECISE-ORDER', 'paid', day, 1_000_000_000_000_001),
+    ]
+    for number, status, stamp, total in variants:
+        db.orders.insert_one({
+            **order, 'id': number, 'number': number, 'status': status, 'created_at': stamp,
+            'total': total, 'tracking_code': '000123', 'idempotency_key': str(uuid4()),
+            'items': [{'pack_id': 'pack', 'quantity': 4}, {'variant_id': 'variant', 'quantity': 2}],
+            'payment': {'provider': 'zarinpal', 'ref_id': '000765', 'authority': 'internal-identifier'},
+        })
+
+    query = {'status': 'paid', 'date_from': '2026-01-07', 'date_to': '2026-01-07', 'q': 'ALPHA',
+             'min_total': 150_000, 'page': 2, 'limit': 1, 'sort': 'total-desc'}
+    assert web.get('/api/admin/orders', params=query).json()['items'][0]['number'] == 'ALPHA-1'
+    response = web.get('/api/admin/orders/export', params=query)
+    assert response.status_code == 200 and 'orders.xlsx' in response.headers['content-disposition']
+    assert response.headers['content-type'].endswith('spreadsheetml.sheet')
+    assert response.headers['cache-control'] == 'no-store'
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        sheet = ElementTree.fromstring(archive.read('xl/worksheets/sheet1.xml'))
+    ns = {'x': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+
+    def cell(ref):
+        return sheet.find(f'.//x:c[@r="{ref}"]', ns)
+
+    assert cell('A2').findtext('x:is/x:t', namespaces=ns) == 'ALPHA-2'
+    assert cell('A3').findtext('x:is/x:t', namespaces=ns) == 'ALPHA-1'
+    assert cell('A4') is None
+    assert cell('D2').findtext('x:v', namespaces=ns) == '4'
+    assert cell('E2').findtext('x:v', namespaces=ns) == '2'
+    assert cell('J2').findtext('x:v', namespaces=ns) == '300000'
+    assert cell('L2').findtext('x:is/x:t', namespaces=ns) == '000765'
+    assert cell('M2').findtext('x:is/x:t', namespaces=ns) == '000123'
+    assert 'internal-identifier' not in ElementTree.tostring(sheet, encoding='unicode')
+
+    precise = web.get('/api/admin/orders/export', params={'q': 'PRECISE-ORDER'})
+    assert precise.status_code == 200
+    with ZipFile(io.BytesIO(precise.content)) as archive:
+        sheet = ElementTree.fromstring(archive.read('xl/worksheets/sheet1.xml'))
+    for ref in ('I2', 'J2'):
+        assert cell(ref).findtext('x:is/x:t', namespaces=ns) == '1000000000000001'
+
+
+def test_admin_bulk_products_previews_and_rejects_a_stale_batch_atomically(web, monkeypatch):
+    from pymongo.errors import DuplicateKeyError
+
+    preview_url = '/api/admin/products/bulk/preview'
+    update_url = '/api/admin/products/bulk'
+    second = {**PRODUCT, 'id': 'second-product', 'slug': 'second-product', 'sku': 'SECOND'}
+    legacy = {key: value for key, value in PRODUCT.items() if key != 'pack'}
+    legacy.update(id='legacy-product', slug='legacy-product', sku='LEGACY')
+    db.products.insert_many([second, legacy])
+    db.categories.insert_one({'id': 'bulk-target', 'slug': 'bulk-target', 'name': 'دستهٔ جدید', 'is_active': True})
+    selections = [PRODUCT['id'], second['id']]
+    changes = {'price': 125_000, 'compare_price': 140_000, 'category_id': 'bulk-target', 'active': False}
+    request = {'product_ids': selections, 'changes': changes}
+    assert web.post(preview_url, json=request).status_code == 401
+    admin(web)
+    assert web.post(preview_url, json={**request, 'changes': {'price': 125_000}}).status_code == 422
+    assert web.post(preview_url, json={'product_ids': [legacy['id']], 'changes': {'price': 90_000}}).status_code == 422
+
+    preview = web.post(preview_url, json=request)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()[0]['before']['price'] == 100_000
+    assert preview.json()[0]['after'] == changes
+
+    def apply(rows, edits):
+        return web.put(update_url, json={
+            'products': [{'id': row['id'], 'revision': row['revision']} for row in rows], 'changes': edits,
+        })
+
+    db.products.update_one({'id': second['id']}, {'$inc': {'revision': 1, 'pack.stock': 1}})
+    assert apply(preview.json(), changes).status_code == 409
+    assert db.products.find_one({'id': PRODUCT['id']})['pack'] == PACK
+    fresh = web.post(preview_url, json=request).json()
+
+    original_write = type(db.products).bulk_write
+
+    def interrupted_write(collection, operations, **kwargs):
+        assert collection == db.products
+        original_write(collection, operations[:1], **kwargs)
+        raise DuplicateKeyError('Simulated batch write interruption')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(db.products), 'bulk_write', interrupted_write)
+        assert apply(fresh, changes).status_code == 409
+    assert db.products.find_one({'id': PRODUCT['id']})['pack'] == PACK
+    assert apply(fresh, changes).json() == {'updated': 2}
+    for pid, stock in zip(selections, (3, 4)):
+        saved = db.products.find_one({'id': pid})
+        assert saved['pack'] == {**PACK, 'price': 125_000, 'compare_price': 140_000, 'stock': stock}
+        assert saved['category_id'] == 'bulk-target' and saved['active'] is False
+    assert apply(fresh, changes).status_code == 409
+
+    legacy_change = {'active': False}
+    rows = web.post(preview_url, json={'product_ids': [legacy['id']], 'changes': legacy_change}).json()
+    assert apply(rows, legacy_change).json() == {'updated': 1}
+    assert not db.products.find_one({'id': legacy['id']}).get('pack')
+
+
+def upload_product_test_image(web, name):
+    png = io.BytesIO()
+    Image.new('RGB', (8, 8), 'teal').save(png, 'PNG')
+    result = web.post('/api/admin/media', files={'file': (name + '.png', png.getvalue(), 'image/png')})
+    assert result.status_code == 201, result.text
+    return result.json()
+
+
+def test_admin_bulk_deletion_purges_unused_uploads_and_preserves_shared_images(web):
+    path = '/api/admin/products/bulk/delete'
+    first = PRODUCT['id']
+    targets = {'products': [{'id': first, 'revision': 1}, {'id': 'second-product', 'revision': 0}]}
+    assert web.post(path, json=targets).status_code == 401
+    admin(web)
+    gallery, rack, shared, ordered, category = [
+        upload_product_test_image(web, name) for name in ('gallery', 'rack', 'shared', 'order', 'category')
+    ]
+    db.products.update_one({'id': first}, {'$set': {
+        'images': [gallery['url'], shared['url'], ordered['url'], '/media/test.webp'],
+        'rack_image': rack['url'], 'rack_side_image': category['url'],
+    }})
+    db.products.insert_many([
+        {**PRODUCT, 'id': 'second-product', 'slug': 'second-product', 'sku': 'SECOND', 'images': [gallery['url']]},
+        {**PRODUCT, 'id': 'kept-product', 'slug': 'kept-product', 'sku': 'KEPT', 'rack_side_image': shared['url']},
+    ])
+    db.categories.update_one({'id': PRODUCT['category_id']}, {'$set': {'image': category['url']}})
+    db.orders.insert_one({'id': 'old', 'number': 'OLD-1', 'status': 'delivered',
+                          'items': [{'product_id': first, 'image': ordered['url']}]})
+
+    assert web.delete('/api/admin/products/' + first).status_code == 200
+    assert web.get(gallery['url']).status_code == 200
+    assert web.get(rack['url']).status_code == 200
+    deleted = web.post(path, json=targets)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {'deleted': 2}
+    assert web.get('/api/admin/products/' + first).status_code == 404
+    assert web.get('/api/admin/products/second-product').status_code == 404
+    for removed in (gallery, rack):
+        assert web.get(removed['url']).status_code == 404
+        assert not list(storage.list_objects(config.minio_bucket, prefix=removed['key']))
+        assert 'object_delete_pending' not in db.media.find_one({'id': removed['id']})
+    for retained in (shared, ordered, category):
+        assert web.get(retained['url']).status_code == 200
+    assert db.orders.find_one({'id': 'old'})['items'][0]['image'] == ordered['url']
+    assert web.post(path, json=targets).json() == {'deleted': 0}
+
+
+def test_admin_bulk_deletion_does_not_partially_delete_products(web):
+    admin(web)
+    path = '/api/admin/products/bulk/delete'
+    second = {**PRODUCT, 'id': 'second-product', 'slug': 'second-product', 'sku': 'SECOND', 'revision': 1}
+    db.products.insert_one(second)
+    products = [{'id': PRODUCT['id'], 'revision': 0}, {'id': second['id'], 'revision': 0}]
+    assert web.post(path, json={'products': [products[0]] * 2}).status_code == 422
+    assert web.post(path, json={'products': products}).json()['detail']['code'] == 'stale_products'
+    products[1]['revision'] = 1
+    db.orders.insert_one({'id': 'open', 'number': 'OPEN-1', 'status': 'verifying',
+                          'items': [{'product_id': second['id']}]})
+    assert web.post(path, json={'products': products}).status_code == 409
+    assert db.products.count_documents({}) == 2
+
+
+def test_concurrent_product_deletions_retry_shared_image_storage_cleanup(web, monkeypatch):
+    import backend.admin_catalog as catalog
+    from backend.media import purge_deleted_images
+
+    admin(web)
+    image = upload_product_test_image(web, 'shared-concurrent')
+    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'images': [image['url']]}})
+    second = {**PRODUCT, 'id': 'second-product', 'slug': 'second-product', 'sku': 'SECOND', 'images': [image['url']]}
+    db.products.insert_one(second)
+    barrier = Barrier(2)
+    request = local()
+    queue_images = catalog.queue_unused_images
+
+    def queue_together(images, *, session):
+        if not getattr(request, 'reached_barrier', False):
+            request.reached_barrier = True
+            barrier.wait(timeout=10)
+        return queue_images(images, session=session)
+
+    def unavailable(*args, **kwargs):
+        raise OSError('Simulated object storage failure')
+
+    def delete(pid):
+        response = web.post('/api/admin/products/bulk/delete', json={'products': [{'id': pid, 'revision': 0}]})
+        assert response.status_code == 200, response.text
+        assert response.json() == {'deleted': 1}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(catalog, 'queue_unused_images', queue_together)
+        patch.setattr(storage, 'remove_objects', unavailable)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(delete, [PRODUCT['id'], second['id']]))
+        assert web.get(image['url']).status_code == 404
+        assert db.media.find_one({'id': image['id']})['object_delete_pending'] is True
+        assert list(storage.list_objects(config.minio_bucket, prefix=image['key']))
+
+    purge_deleted_images([image['id']])
+    assert not list(storage.list_objects(config.minio_bucket, prefix=image['key']))
+    assert 'object_delete_pending' not in db.media.find_one({'id': image['id']})
+
+
 def test_address_rejects_blank_recipient_and_location(web):
     login(web)
     for field in ['name','province','city','address']:
@@ -1885,9 +3616,18 @@ def test_admin_lists_search_and_page_beyond_500(web,collection,endpoint,field):
     assert isinstance(web.get(f'/api/admin/{endpoint}').json(),list)
 
 
+@pytest.mark.parametrize('endpoint,field', [('/api/admin/products', 'price'), ('/api/admin/orders', 'total')])
+def test_admin_amount_filters_reject_values_outside_the_database_integer_range(web, endpoint, field):
+    admin(web)
+    for bound in ('min', 'max'):
+        key = f'{bound}_{field}'
+        assert web.get(endpoint, params={key: 2**63 - 1}).status_code == 200
+        assert web.get(endpoint, params={key: 2**63}).status_code == 422
+
+
 def test_admin_product_filters_category_counts_and_archived_items(web):
     admin(web)
-    product={**PRODUCT,'id':'archived-low','sku':'LOW','slug':'archived-low','active':False,'featured':True,'stock':0,'price':50000,'compare_price':100000}
+    product={**PRODUCT,'id':'archived-low','sku':'LOW','slug':'archived-low','active':False,'featured':True,'pack':{**PACK,'stock':0,'price':50000,'compare_price':100000}}
     db.products.insert_one(product)
     params={'page':1,'category':'test-category','active':'false','stock':'low','featured':'true','sale':'true','min_price':40000,'max_price':60000,'q':'LOW'}
     body=web.get('/api/admin/products',params=params).json()
@@ -1898,6 +3638,36 @@ def test_admin_product_filters_category_counts_and_archived_items(web):
     assert categories['items'][0]['product_count']==2
     assert web.delete('/api/admin/categories/test-category').status_code==409
     assert all('product_count' not in c for c in web.get('/api/categories').json())
+
+
+def test_archiving_a_product_twice_keeps_the_first_archive_revision(web):
+    admin(web)
+    path = '/api/admin/products/test-product'
+    assert web.delete(path).status_code == 200
+    archived = web.get(path).json()
+    assert archived['active'] is False
+    assert archived['revision'] == PRODUCT['revision'] + 1
+    assert web.delete(path).status_code == 200
+    assert web.get(path).json()['revision'] == archived['revision']
+    assert web.delete('/api/admin/products/missing-product').status_code == 404
+
+
+def test_admin_stock_and_discount_filters_exclude_paused_packs_from_sale(web):
+    admin(web)
+    paused = {**PRODUCT, 'id': 'paused-pack', 'sku': 'PAUSE', 'slug': 'paused-pack',
+              'pack': {**PACK, 'enabled': False}}
+    no_pack = {**PRODUCT, 'id': 'without-pack', 'sku': 'NOPACK', 'slug': 'without-pack'}
+    no_pack.pop('pack')
+    db.products.insert_many([paused, no_pack])
+
+    for query, expected in [
+        ({'stock': 'in'}, {'test-product'}),
+        ({'stock': 'out', 'q': 'آزمایشی'}, {'paused-pack', 'without-pack'}),
+        ({'sale': 'true'}, {'test-product'}),
+    ]:
+        response = web.get('/api/admin/products', params={'page': 1, **query})
+        assert response.status_code == 200
+        assert {item['id'] for item in response.json()['items']} == expected
 
 
 def test_admin_dates_include_entire_iran_day_and_filter_amounts(web):
@@ -1918,6 +3688,42 @@ def test_admin_dates_include_entire_iran_day_and_filter_amounts(web):
     assert web.get('/api/admin/products',params={'min_price':200,'max_price':100}).status_code==422
     assert web.get('/api/admin/stats',params={'date_from':'2024-01-01','date_to':'2026-11-16'}).status_code==422
     assert web.get('/api/admin/stats',params={'date_to':'9999-12-31'}).status_code==422
+
+
+def test_sales_dashboard_groups_by_payment_day_and_preserves_legacy_orders(web):
+    from datetime import datetime
+
+    admin(web)
+    start = datetime.fromisoformat('2026-03-20T20:30:00+00:00')
+    end = start + timedelta(days=1)
+    records = [
+        ('paid-in-period', 'paid', start - timedelta(minutes=1), start, 100),
+        ('paid-next-day', 'paid', start, end, 200),
+        ('legacy', 'shipped', start, None, 300),
+        ('unpaid', 'pending', start, None, 400),
+    ]
+    for key, status, created_at, paid_at, total in records:
+        order = {
+            'id': key, 'number': key, 'user_id': key, 'idempotency_key': key,
+            'status': status, 'created_at': created_at, 'total': total,
+            'items': [{'product_id': key, 'name': key, 'quantity': 1, 'price': total}],
+        }
+        if paid_at is not None:
+            order['paid_at'] = paid_at
+        db.orders.insert_one(order)
+
+    period = {'date_from': '2026-03-21', 'date_to': '2026-03-21'}
+    stats = web.get('/api/admin/stats', params=period).json()
+    sales = web.get('/api/admin/dashboard/sales', params=period).json()
+    assert stats['orders'] == 3
+    assert stats['revenue'] == sales['revenue'] == 400
+    assert stats['daily'] == sales['daily'] == [{'_id': '2026-03-21', 'revenue': 400, 'orders': 2}]
+    assert sales['orders'] == 2 and sales['units'] == 2
+    assert [row['_id'] for row in sales['top_products']] == ['legacy', 'paid-in-period']
+    catalog = web.get('/api/admin/dashboard/catalog', params=period).json()
+    assert catalog['top_products'] == sales['top_products']
+    customers = web.get('/api/admin/dashboard/customers', params=period).json()
+    assert [row['_id'] for row in customers['top_customers']] == ['legacy', 'paid-in-period']
 
 
 def test_admin_dashboard_sections_and_private_system_metrics(web):
@@ -1957,9 +3763,9 @@ def test_admin_dashboard_sections_and_private_system_metrics(web):
 
     orders = web.get('/api/admin/dashboard/orders').json()
     assert orders['total'] == 2 and orders['recent'][0]['number'] == 'DASH002'
-    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'stock': 2}})
+    db.products.update_one({'id': PRODUCT['id']}, {'$set': {'pack.stock': 2}})
     catalog = web.get('/api/admin/dashboard/catalog').json()
-    assert catalog['active_products'] == 1 and catalog['stock_units'] == 2
+    assert catalog['active_products'] == 1 and catalog['stock_packs'] == 2 and catalog['packs'] == 1
     assert catalog['low_stock_count'] == 1
     customers = web.get('/api/admin/dashboard/customers').json()
     assert customers['new_customers'] == 1 and customers['repeat_customers'] == 1
@@ -1992,7 +3798,7 @@ def test_admin_dashboard_sections_and_private_system_metrics(web):
         assert products.status_code == 200 and products.json()['total'] == 0
         metrics = web.get('/api/admin/system/metrics')
         assert metrics.status_code == 200 and metrics.json()['low_stock_count'] == 0
-        db.products.update_one({'id': PRODUCT['id']}, {'$set': {'stock': 0}})
+        db.products.update_one({'id': PRODUCT['id']}, {'$set': {'pack.stock': 0}})
         assert web.get('/api/admin/dashboard/catalog').json()['low_stock_count'] == 1
         metrics = web.get('/api/admin/system/metrics').json()
         assert metrics['low_stock_count'] == 1
@@ -2072,6 +3878,24 @@ def test_admin_system_metrics_use_local_snapshot_and_expire_history(web, monkeyp
     assert web.get('/api/admin/system/history').json()['series']['cpu']['points'][-1]['value'] == 98
 
 
+@pytest.mark.parametrize('payload', ['[]', 'null', '{"objectsTotalSize":"100","objectsCount":1}'])
+def test_system_metrics_keep_showing_database_health_when_storage_usage_is_invalid(web, monkeypatch, payload):
+    from types import SimpleNamespace
+    from backend import admin_dashboard
+
+    admin(web)
+    monkeypatch.setattr(admin_dashboard, '_checks', None)
+    monkeypatch.setattr(admin_dashboard, '_checks_expire_at', 0)
+    monkeypatch.setattr(admin_dashboard, '_probe', lambda *_: 'up')
+    monkeypatch.setattr(admin_dashboard, '_minio_admin', lambda: SimpleNamespace(get_data_usage_info=lambda: payload))
+
+    response = web.get('/api/admin/system/metrics')
+    assert response.status_code == 200
+    metrics = response.json()
+    assert metrics['database']['status'] == 'ok'
+    assert metrics['storage'] == {'status': 'unavailable', 'objects': None, 'bytes': None}
+
+
 def test_admin_customer_signups_include_empty_tehran_days(web):
     from datetime import datetime
 
@@ -2125,10 +3949,11 @@ def test_admin_combined_support_review_media_and_customer_filters(web):
 
 def test_discounted_order_uses_percentage_before_pagination(web):
     db.products.insert_many([
-        {**PRODUCT, 'id': 'discount-high', 'slug': 'discount-high', 'sku': 'DH', 'price': 50000, 'compare_price': 100000},
-        {**PRODUCT, 'id': 'discount-large-price', 'slug': 'discount-large-price', 'sku': 'DL', 'price': 800000, 'compare_price': 1000000},
-        {**PRODUCT, 'id': 'discount-inactive', 'slug': 'discount-inactive', 'sku': 'DI', 'price': 1, 'compare_price': 100000, 'active': False},
-        {**PRODUCT, 'id': 'discount-none', 'slug': 'discount-none', 'sku': 'DN', 'price': 100000, 'compare_price': 0},
+        {**PRODUCT, 'id': 'discount-high', 'slug': 'discount-high', 'sku': 'DH', 'pack': {**PACK, 'price': 50000, 'compare_price': 100000}},
+        {**PRODUCT, 'id': 'discount-large-price', 'slug': 'discount-large-price', 'sku': 'DL', 'pack': {**PACK, 'price': 800000, 'compare_price': 1000000}},
+        {**PRODUCT, 'id': 'discount-inactive', 'slug': 'discount-inactive', 'sku': 'DI', 'pack': {**PACK, 'price': 1, 'compare_price': 100000}, 'active': False},
+        {**PRODUCT, 'id': 'discount-paused', 'slug': 'discount-paused', 'sku': 'DP', 'pack': {**PACK, 'price': 1, 'compare_price': 100000, 'enabled': False}},
+        {**PRODUCT, 'id': 'discount-none', 'slug': 'discount-none', 'sku': 'DN', 'pack': {**PACK, 'price': 100000, 'compare_price': 0}},
     ])
     first = web.get('/api/products?sale=true&sort=discount-desc&limit=1').json()
     second = web.get('/api/products?sale=true&sort=discount-desc&limit=1&page=2').json()
@@ -2136,35 +3961,47 @@ def test_discounted_order_uses_percentage_before_pagination(web):
     assert first['items'][0]['id'] == 'discount-high'
     assert second['items'][0]['id'] == 'discount-large-price'
     assert '_discount_ratio' not in first['items'][0]
-    # A zero comparison price remains safe with the sort applied without the sale filter.
-    assert web.get('/api/products?sort=discount-desc').status_code == 200
+    all_products = web.get('/api/products?sort=discount-desc')
+    assert all_products.status_code == 200
+    ids = [item['id'] for item in all_products.json()['items']]
+    assert ids[:3] == ['discount-high', 'discount-large-price', PRODUCT['id']]
+    assert 'discount-paused' in ids
 
 
-def test_gallery_migration_is_repeatable_and_archives_only_legacy_catalogue(web, monkeypatch):
-    import backend.database as database
+def test_seed_demo_packs_preserves_admin_data(web):
+    from backend.database import seed_demo_packs
 
-    legacy_id = 'test-archived-model'
-    user = checkout_customer(web)
-    order = web.post('/api/orders', json=payload()).json()
-    db.settings.delete_one({'id': 'zarrin-gallery-v1'})
-    db.products.insert_one({
-        'id': legacy_id, 'name': 'پیراهن قدیمی', 'slug': legacy_id, 'sku': 'ARCHIVED-1',
-        'active': True, 'price': 999, 'revision': 5, 'pack': {'id': 'old', 'stock': 2},
-    })
-    db.categories.insert_one({'id': legacy_id, 'name': 'پوشاک', 'slug': legacy_id, 'is_active': True})
-    db.wishlists.insert_one({'user_id': user['id'], 'items': [legacy_id]})
-    database.initialize_gallery()
-    demo_id = 'zarrin-demo-ring'
-    db.products.update_one({'id': demo_id}, {'$set': {'price': 123456}})
-    database.initialize_gallery()
-    archived = db.products.find_one({'id': legacy_id})
-    assert archived['revision'] == 6 and archived['pack']['stock'] == 2 and not archived['active']
-    assert db.products.find_one({'id': demo_id})['price'] == 123456
-    assert web.get('/api/products/' + legacy_id).status_code == 404
-    assert all(category['id'] != legacy_id for category in web.get('/api/categories').json())
-    assert web.get('/api/me/wishlist').json() == []
-    assert web.get('/api/orders/' + order['id']).json()['items'] == order['items']
-    assert web.get('/api/products/' + demo_id).status_code == 200
-    monkeypatch.setattr(database.settings, 'seed_demo', False)
-    assert web.get('/api/products/' + demo_id).status_code == 404
-    assert web.post('/api/cart/quote', json={'items': [{'product_id': demo_id, 'quantity': 1}]}).status_code == 409
+    seed = json.loads((Path(__file__).resolve().parents[2] / 'data' / 'seed.json').read_text())
+    offers = [product for product in seed['products'] if product['compare_price'] > product['price']]
+    original, edited, configured = offers[:3]
+    regular = next(product for product in seed['products'] if product['compare_price'] == product['price'])
+    db.products.insert_many([
+        {**original, 'revision': 5},
+        {**edited, 'price': edited['price'] + 100, 'revision': 3},
+        {**configured, 'pack': {**PACK, 'enabled': False}, 'revision': 4},
+        {**regular, 'revision': 1},
+    ])
+
+    assert seed_demo_packs(seed['products']) == 2
+    assert seed_demo_packs(seed['products']) == 0
+    saved = db.products.find_one({'id': original['id']})
+    expected_variant = max(original['variants'], key=lambda variant: variant['stock'])
+    assert saved['revision'] == 6
+    assert saved['pack']['price'] == original['price'] * 2
+    assert saved['pack']['compare_price'] == original['compare_price'] * 2
+    assert saved['pack']['stock'] == expected_variant['stock'] // 2
+    assert saved['variants'] == original['variants']
+    assert 'pack' not in db.products.find_one({'id': edited['id']})
+    assert db.products.find_one({'id': configured['id']})['pack'] == {**PACK, 'enabled': False}
+
+    discounted = web.get('/api/products?sale=true&sort=discount-desc').json()['items']
+    discounted_ids = {product['id'] for product in discounted}
+    assert original['id'] in discounted_ids and regular['id'] not in discounted_ids
+
+    regular_pack = db.products.find_one({'id': regular['id']})['pack']
+    assert regular_pack['compare_price'] == 0
+    quote = web.post('/api/cart/quote', json={'items': [
+        {'product_id': regular['id'], 'pack_id': regular_pack['id'], 'quantity': 1},
+    ]})
+    assert quote.status_code == 200, quote.text
+    assert quote.json()['subtotal'] == 2 * regular['price']

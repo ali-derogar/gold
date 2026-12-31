@@ -141,15 +141,25 @@ export function StoreMusic() {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    api<MusicTrack[]>('/music', { signal: controller.signal })
-      .then((playlist) => {
-        if (!controller.signal.aborted) playback.current?.update(playlist);
-      })
-      .catch(() => {
-        // Keep playing the last available list if a refresh fails.
-      });
-    return () => controller.abort();
+    let request: AbortController | undefined;
+    const refreshPlaylist = () => {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      api<MusicTrack[]>('/music', { signal: controller.signal })
+        .then((playlist) => {
+          if (!controller.signal.aborted) playback.current?.update(playlist);
+        })
+        .catch(() => {
+          // Keep playing the last available list if a refresh fails.
+        });
+    };
+    refreshPlaylist();
+    window.addEventListener('online', refreshPlaylist);
+    return () => {
+      window.removeEventListener('online', refreshPlaylist);
+      request?.abort();
+    };
   }, [pathname]);
 
   return <audio ref={audio} hidden preload="none" />;

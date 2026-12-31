@@ -6,28 +6,37 @@ import { digits } from '@/lib/types';
 import { Title } from '@/components/admin-widgets';
 import { ErrorState, Loading, useLoad } from '@/components/ui';
 import { CopyButton } from './tools/copy-button';
+import { orderStatusTones } from './status-badge';
 
+const orderVariableLengths = {
+  recipient_name: 'حداکثر ۱۰۰ کاراکتر',
+  order_number: '۱۴ کاراکتر در سفارش‌های جدید',
+  amount: 'حداکثر ۱۶ رقم',
+  customer_phone: 'حداکثر ۱۱ کاراکتر',
+  item_count: 'حداکثر ۱۲ رقم',
+  tracking_code: 'حداکثر ۱۰۰ کاراکتر',
+};
 const adminOrderDetails = 'گیرنده %recipient_name%، موبایل مشتری %customer_phone%، تعداد کالا %item_count%، مبلغ %amount% تومان.';
 const stages = {
   paid: {
     label: 'پرداخت موفق',
-    patternText: 'گالری زرین | %recipient_name% عزیز، پرداخت %amount% تومان برای سفارش %order_number% تأیید شد. ممنون که از ما خرید کردی!',
-    adminPatternText: `گالری زرین | پرداخت سفارش %order_number% تأیید شد. ${adminOrderDetails}`,
+    patternText: 'زرین | %recipient_name% عزیز،\nپرداخت %amount% تومان برای سفارش %order_number% تأیید شد.\nممنون که از ما خرید کردی!',
+    adminPatternText: `زرین | پرداخت سفارش %order_number% تأیید شد. ${adminOrderDetails}`,
   },
   processing: {
     label: 'آماده‌سازی',
-    patternText: 'گالری زرین | %recipient_name% عزیز، داریم سفارش %order_number% رو برات آماده می‌کنیم.',
-    adminPatternText: `گالری زرین | سفارش %order_number% در حال آماده‌سازی است. ${adminOrderDetails}`,
+    patternText: 'زرین | %recipient_name% عزیز،\nداریم سفارش %order_number% رو برات آماده می‌کنیم.',
+    adminPatternText: `زرین | سفارش %order_number% در حال آماده‌سازی است. ${adminOrderDetails}`,
   },
   shipped: {
     label: 'ارسال مرسوله',
-    patternText: 'گالری زرین | %recipient_name% عزیز، سفارش %order_number% در راهه! کد رهگیری %tracking_code%',
-    adminPatternText: `گالری زرین | سفارش %order_number% ارسال شد. ${adminOrderDetails} کد رهگیری %tracking_code%.`,
+    patternText: 'زرین | %recipient_name% عزیز،\nسفارش %order_number% در راهه!\nکد رهگیری %tracking_code%',
+    adminPatternText: `زرین | سفارش %order_number% ارسال شد. ${adminOrderDetails} کد رهگیری %tracking_code%.`,
   },
   delivered: {
     label: 'تحویل',
-    patternText: 'گالری زرین | %recipient_name% عزیز، سفارش %order_number% تحویل شد. امیدواریم از خریدت لذت ببری!',
-    adminPatternText: `گالری زرین | سفارش %order_number% تحویل شد. ${adminOrderDetails} کد رهگیری %tracking_code%.`,
+    patternText: 'زرین | %recipient_name% عزیز،\nسفارش %order_number% تحویل شد.\nامیدواریم از خریدت لذت ببری!',
+    adminPatternText: `زرین | سفارش %order_number% تحویل شد. ${adminOrderDetails} کد رهگیری %tracking_code%.`,
   },
 };
 type Stage = keyof typeof stages;
@@ -51,13 +60,30 @@ interface Settings {
   patterns: { otp: Pattern } & Record<Stage, OrderPattern>;
 }
 
-function PatternTemplate({ label, text, title = 'متن پیشنهادی پترن' }: { label: string; text: string; title?: string }) {
+function PatternTemplate({
+  label,
+  text,
+  title = 'متن پیشنهادی پترن',
+  variableLengths = orderVariableLengths,
+}: { label: string; text: string; title?: string; variableLengths?: Record<string, string> }) {
+  const variables = Object.entries(variableLengths).filter(([name]) => text.includes(`%${name}%`));
   return (
     <dl className="order-sms-pattern">
       <dt>{title}</dt>
       <dd className="order-sms-template">
         <span dir="rtl">{text}</span>
         <CopyButton value={text} label={`کپی متن پترن ${label}`} />
+      </dd>
+      <dt>نوع و طول متغیرها در فراز</dt>
+      <dd>
+        <dl className="order-sms-variables">
+          {variables.map(([name, length]) => (
+            <div key={name}>
+              <dt><code dir="ltr">{name}</code></dt>
+              <dd>رشته، {length}</dd>
+            </div>
+          ))}
+        </dl>
       </dd>
     </dl>
   );
@@ -126,8 +152,9 @@ function OrderSmsForm({ initial }: { initial: Settings }) {
     setSaved(false);
   };
 
-  const save = async (event: FormEvent) => {
+  const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const form = event.currentTarget;
     if (busy) return;
     const admin_phones = phonesWithDraft();
     if (!admin_phones) return;
@@ -143,6 +170,7 @@ function OrderSmsForm({ initial }: { initial: Settings }) {
       setSettings(updated);
       setPhoneInput('');
       setSaved(true);
+      form.dispatchEvent(new Event('admin:saved', { bubbles: true }));
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -157,7 +185,11 @@ function OrderSmsForm({ initial }: { initial: Settings }) {
         {settings.provider === 'development' && <p className="notice">سرویس پیامک در حالت آزمایشی است.</p>}
         <fieldset className="order-sms-stage" disabled={busy}>
           <legend>ورود پیامکی</legend>
-          <PatternTemplate label="ورود پیامکی" text={`گالری زرین | کد ورود شما %${settings.otp_variable}% است.`} />
+          <PatternTemplate
+            label="ورود پیامکی"
+            text={`زرین | کد ورود شما %${settings.otp_variable}% است.`}
+            variableLengths={{ [settings.otp_variable]: '۶ کاراکتر (کد ۶ رقمی)' }}
+          />
           <PatternCodeInput label="کد پترن فراز" code={settings.patterns.otp.code} onChange={(code) => updatePattern('otp', { code })} />
         </fieldset>
       </section>
@@ -211,6 +243,7 @@ function OrderSmsForm({ initial }: { initial: Settings }) {
                             className="btn small outline"
                             type="button"
                             aria-label={`حذف شماره ${phone}`}
+                            data-draft-change
                             disabled={busy}
                             onClick={() => removePhone(phone)}
                           >
@@ -230,7 +263,7 @@ function OrderSmsForm({ initial }: { initial: Settings }) {
                 const { label, patternText, adminPatternText } = stages[stage];
                 const pattern = settings.patterns[stage];
                 return (
-                  <fieldset className="order-sms-stage" key={stage} disabled={busy}>
+                  <fieldset className="order-sms-stage" key={stage} disabled={busy} data-status-tone={orderStatusTones[stage]}>
                     <legend>{label}</legend>
                     <PatternTemplate label={`${label} ${name}`} text={isAdmin ? adminPatternText : patternText} title={`متن پیشنهادی ${name}`} />
                     <PatternCodeInput

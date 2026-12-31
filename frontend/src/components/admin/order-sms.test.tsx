@@ -15,6 +15,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function warnsBeforeLeaving() {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 it('keeps OTP shared and saves customer and admin SMS settings independently', async () => {
   const initial = {
     admin_phones: [],
@@ -67,25 +73,41 @@ it('keeps OTP shared and saves customer and admin SMS settings independently', a
   expect(section('shared').getByRole('group', { name: 'ورود پیامکی' })).toBe(screen.getByRole('group', { name: 'ورود پیامکی' }));
   expect(section('admin').getByText('اگر کد پترن مدیر خالی باشد، پترن مشتری برای همان مرحله استفاده می‌شود.')).toBeTruthy();
   const patternTexts = {
-    'ورود پیامکی': 'گالری زرین | کد ورود شما %verification_code% است.',
-    'پرداخت موفق': 'گالری زرین | %recipient_name% عزیز، پرداخت %amount% تومان برای سفارش %order_number% تأیید شد. ممنون که از ما خرید کردی!',
-    'آماده‌سازی': 'گالری زرین | %recipient_name% عزیز، داریم سفارش %order_number% رو برات آماده می‌کنیم.',
-    'ارسال مرسوله': 'گالری زرین | %recipient_name% عزیز، سفارش %order_number% در راهه! کد رهگیری %tracking_code%',
-    'تحویل': 'گالری زرین | %recipient_name% عزیز، سفارش %order_number% تحویل شد. امیدواریم از خریدت لذت ببری!',
+    'ورود پیامکی': 'زرین | کد ورود شما %verification_code% است.',
+    'پرداخت موفق': 'زرین | %recipient_name% عزیز،\nپرداخت %amount% تومان برای سفارش %order_number% تأیید شد.\nممنون که از ما خرید کردی!',
+    'آماده‌سازی': 'زرین | %recipient_name% عزیز،\nداریم سفارش %order_number% رو برات آماده می‌کنیم.',
+    'ارسال مرسوله': 'زرین | %recipient_name% عزیز،\nسفارش %order_number% در راهه!\nکد رهگیری %tracking_code%',
+    'تحویل': 'زرین | %recipient_name% عزیز،\nسفارش %order_number% تحویل شد.\nامیدواریم از خریدت لذت ببری!',
   };
   for (const [label, text] of Object.entries(patternTexts)) {
     const otp = label === 'ورود پیامکی';
     const group = within(section(otp ? 'shared' : 'customer').getByRole('group', { name: label }));
     expect(group.getByText(otp ? 'متن پیشنهادی پترن' : 'متن پیشنهادی مشتری')).toBeTruthy();
-    expect(group.getByText(text)).toBeTruthy();
+    expect(group.getByText(text, { collapseWhitespace: false })).toBeTruthy();
     await user.click(group.getByRole('button', { name: `کپی متن پترن ${label}${otp ? '' : ' مشتری'}` }));
     expect(writeText).toHaveBeenLastCalledWith(text);
+    const variableNames = [...text.matchAll(/%(\w+)%/g)].map(([, variable]) => variable);
+    const displayedNames = group.getAllByRole('term').slice(2).map((term) => term.textContent);
+    expect(displayedNames.sort()).toEqual(variableNames.sort());
+    if (otp) {
+      expect(group.getByText('verification_code').closest('dt')?.nextElementSibling?.textContent).toBe('رشته، ۶ کاراکتر (کد ۶ رقمی)');
+    }
   }
   const shippingGroup = within(section('admin').getByRole('group', { name: 'ارسال مرسوله' }));
   expect(shippingGroup.getByText('متن پیشنهادی مدیر')).toBeTruthy();
+  for (const [variable, length] of Object.entries({
+    recipient_name: 'حداکثر ۱۰۰ کاراکتر',
+    order_number: '۱۴ کاراکتر در سفارش‌های جدید',
+    amount: 'حداکثر ۱۶ رقم',
+    customer_phone: 'حداکثر ۱۱ کاراکتر',
+    item_count: 'حداکثر ۱۲ رقم',
+    tracking_code: 'حداکثر ۱۰۰ کاراکتر',
+  })) {
+    expect(shippingGroup.getByText(variable).closest('dt')?.nextElementSibling?.textContent).toBe(`رشته، ${length}`);
+  }
   await user.click(shippingGroup.getByRole('button', { name: 'کپی متن پترن ارسال مرسوله مدیر' }));
   expect(writeText).toHaveBeenLastCalledWith(
-    'گالری زرین | سفارش %order_number% ارسال شد. گیرنده %recipient_name%، موبایل مشتری %customer_phone%، تعداد کالا %item_count%، مبلغ %amount% تومان. کد رهگیری %tracking_code%.',
+    'زرین | سفارش %order_number% ارسال شد. گیرنده %recipient_name%، موبایل مشتری %customer_phone%، تعداد کالا %item_count%، مبلغ %amount% تومان. کد رهگیری %tracking_code%.',
   );
   expect(fetcher.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false);
   expect(section('customer').getAllByRole('textbox')).toHaveLength(4);
@@ -115,8 +137,10 @@ it('keeps OTP shared and saves customer and admin SMS settings independently', a
   expect(section('admin').getAllByRole('listitem')).toHaveLength(1);
   await user.type(phoneInput, '09351112223');
   await user.click(shippedAdmin);
+  expect(warnsBeforeLeaving()).toBe(true);
   await user.click(screen.getByRole('button', { name: 'ذخیره تنظیمات پیامک' }));
   expect(await screen.findByText('تنظیمات پیامک ذخیره شد.')).toBeTruthy();
+  expect(warnsBeforeLeaving()).toBe(false);
   const update = fetcher.mock.calls.find(([url, options]) => url === '/api/admin/order-sms' && options?.method === 'PUT');
   expect(JSON.parse(update?.[1]?.body as string)).toEqual({
     admin_phones: ['09121234567', '09351112223'],
@@ -139,7 +163,9 @@ it('keeps OTP shared and saves customer and admin SMS settings independently', a
   const phoneList = within(section('admin').getByRole('list', { name: 'شماره‌های دریافت‌کننده اعلان مدیر' }));
   expect(phoneList.getAllByRole('listitem')).toHaveLength(2);
   await user.click(phoneList.getByRole('button', { name: 'حذف شماره 09121234567' }));
+  expect(warnsBeforeLeaving()).toBe(true);
   await user.click(screen.getByRole('button', { name: 'ذخیره تنظیمات پیامک' }));
   expect(await screen.findByText('تنظیمات پیامک ذخیره شد.')).toBeTruthy();
+  expect(warnsBeforeLeaving()).toBe(false);
   expect(stored.admin_phones).toEqual(['09351112223']);
-});
+}, 15_000);

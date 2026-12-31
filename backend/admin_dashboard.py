@@ -18,7 +18,7 @@ from pymongo.errors import PyMongoError
 from urllib3 import PoolManager, Timeout
 from urllib3.exceptions import HTTPError as PoolHTTPError
 
-from .admin_lists import DEFAULT_LOW_STOCK, IRAN, ListOptions, coupon_stages, fill_daily_rows
+from .admin_lists import DEFAULT_LOW_STOCK, IRAN, ListOptions, coupon_stages, daily_revenue, fill_daily_rows, paid_orders_between
 from .config import get_settings
 from .database import db, now, public
 from .security import admin_user
@@ -27,7 +27,6 @@ from .system_sampler import HISTORY_KEYS, INTERVAL, RETENTION, SAMPLE_STALE_AFTE
 
 router = APIRouter()
 config = get_settings()
-PAID_STATUSES = ["paid", "processing", "shipped", "delivered"]
 SOLD_PIECES = {"$multiply": ["$items.quantity", {"$ifNull": ["$items.piece_count", 1]}]}
 DEFAULT_THRESHOLDS = {
     "cpu_warning": 85,
@@ -66,21 +65,9 @@ def _period(options: ListOptions):
     return start, end, {"created_at": {"$gte": start, "$lt": end}}
 
 
-def _daily_revenue(start, end):
-    rows = list(db.orders.aggregate([
-        {"$match": {"status": {"$in": PAID_STATUSES}, "created_at": {"$gte": start, "$lt": end}}},
-        {"$group": {
-            "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$created_at", "timezone": "Asia/Tehran"}},
-            "revenue": {"$sum": "$total"}, "orders": {"$sum": 1},
-        }},
-        {"$sort": {"_id": 1}},
-    ]))
-    return fill_daily_rows(rows, start, end, revenue=0, orders=0)
-
-
-def _top_products(period, limit=8):
+def _top_products(paid_query, limit=8):
     return list(db.orders.aggregate([
-        {"$match": {"status": {"$in": PAID_STATUSES}, **period}},
+        {"$match": paid_query},
         {"$unwind": "$items"},
         {"$group": {
             "_id": "$items.product_id", "name": {"$first": "$items.name"},
@@ -97,22 +84,20 @@ def business_dashboard(
     options: ListOptions = Depends(), user=Depends(admin_user),
 ):
     start, end, period = _period(options)
-    paid_query = {"status": {"$in": PAID_STATUSES}, **period}
+    paid_query = paid_orders_between(start, end)
     if section == "sales":
-        totals = list(db.orders.aggregate([
-            {"$match": paid_query},
-            {"$group": {"_id": None, "revenue": {"$sum": "$total"}, "orders": {"$sum": 1}}},
-        ]))
-        totals = totals[0] if totals else {"revenue": 0, "orders": 0}
+        daily = daily_revenue(start, end)
+        revenue = sum(day["revenue"] for day in daily)
+        orders = sum(day["orders"] for day in daily)
         units = list(db.orders.aggregate([
             {"$match": paid_query}, {"$unwind": "$items"},
             {"$group": {"_id": None, "total": {"$sum": SOLD_PIECES}}},
         ]))
         return {
-            "revenue": totals["revenue"], "orders": totals["orders"],
-            "average_order_value": round(totals["revenue"] / totals["orders"]) if totals["orders"] else 0,
-            "units": units[0]["total"] if units else 0, "daily": _daily_revenue(start, end),
-            "top_products": _top_products(period), "date_from": start.date().isoformat(),
+            "revenue": revenue, "orders": orders,
+            "average_order_value": round(revenue / orders) if orders else 0,
+            "units": units[0]["total"] if units else 0, "daily": daily,
+            "top_products": _top_products(paid_query), "date_from": start.date().isoformat(),
             "date_to": (end - timedelta(days=1)).date().isoformat(),
         }
     if section == "orders":
@@ -126,21 +111,25 @@ def business_dashboard(
             "cancellation_rate": round(100 * abandoned / total, 1) if total else 0,
             "awaiting_payment": db.orders.count_documents({**period, "status": {"$in": ["pending", "starting", "verifying"]}}),
             "awaiting_fulfillment": db.orders.count_documents({**period, "status": {"$in": ["paid", "processing"]}}),
-            "recent": [public(order) for order in db.orders.find(period).sort([("created_at", -1), ("id", -1)]).limit(10)],
+            "recent": [
+                public(order, admin_id=user["id"])
+                for order in db.orders.find(period).sort([("created_at", -1), ("id", -1)]).limit(10)
+            ],
         }
     if section == "catalog":
         totals = list(db.products.aggregate([
             {"$match": {"active": True, "catalog_kind": "jewelry"}},
-            {"$group": {"_id": None, "stock": {"$sum": "$stock"}}},
+            {"$unwind": "$variants"},
+            {"$group": {"_id": None, "stock": {"$sum": "$variants.stock"}, "options": {"$sum": 1}}},
         ]))
-        totals = totals[0] if totals else {"stock": 0}
+        totals = totals[0] if totals else {"stock": 0, "options": 0}
         thresholds = _read_thresholds()
-        low_stock_query = {"active": True, "stock": {"$lte": thresholds["low_stock"]}}
+        low_stock_query = {"active": True, "catalog_kind": "jewelry", "variants": {"$elemMatch": {"stock": {"$lte": thresholds["low_stock"]}}}}
         low_stock = list(db.products.find(low_stock_query).sort("name", 1).limit(20))
         return {
-            "active_products": db.products.count_documents({"active": True}), "stock_units": totals["stock"],
+            "active_products": db.products.count_documents({"active": True, "catalog_kind": "jewelry"}), "stock_units": totals["stock"], "options": totals["options"],
             "low_stock_count": db.products.count_documents(low_stock_query),
-            "low_stock": [public(product) for product in low_stock], "top_products": _top_products(period),
+            "low_stock": [public(product) for product in low_stock], "top_products": _top_products(paid_query),
             "period": {"date_from": start.date().isoformat(), "date_to": (end - timedelta(days=1)).date().isoformat()},
         }
     if section == "customers":
@@ -238,10 +227,11 @@ def _minio_admin():
 def _storage_usage():
     try:
         usage = json.loads(_minio_admin().get_data_usage_info())
-        size = usage.get("objectsTotalSize")
-        count = usage.get("objectsCount")
-        if size is not None and count is not None:
-            return {"status": "ok", "bytes": size, "objects": count}
+        if isinstance(usage, dict):
+            size = usage.get("objectsTotalSize")
+            count = usage.get("objectsCount")
+            if all(type(value) is int and value >= 0 for value in (size, count)):
+                return {"status": "ok", "bytes": size, "objects": count}
     except (MinioException, PoolHTTPError, OSError, ValueError):
         pass
     return {"status": "unavailable", "bytes": None, "objects": None}
@@ -306,7 +296,7 @@ def system_metrics(user=Depends(admin_user)):
         with pymongo.timeout(2):
             thresholds = _read_thresholds()
             low_stock_count = db.products.count_documents(
-                {"active": True, "stock": {"$lte": thresholds["low_stock"]}}
+                {"active": True, "catalog_kind": "jewelry", "variants": {"$elemMatch": {"stock": {"$lte": thresholds["low_stock"]}}}}
             )
     except PyMongoError:
         pass

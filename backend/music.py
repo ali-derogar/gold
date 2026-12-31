@@ -6,13 +6,12 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pymongo import ReturnDocument
-from pymongo.errors import PyMongoError
 from starlette.concurrency import run_in_threadpool
 
 from .config import get_settings
 from .database import db, now
 from .media import stream_media
-from .media_storage import storage, store_media_object
+from .media_storage import publish_media, storage
 from .security import admin_user
 
 router = APIRouter(prefix="/api")
@@ -86,26 +85,6 @@ def _admin_payload(track: dict) -> dict:
     return {**_track_payload(track), "deleting": track["deleting"]}
 
 
-def _publish_track(track: dict, content: bytes):
-    try:
-        store_media_object(track["key"], content, MUSIC_TYPE)
-    except Exception as error:
-        logger.exception("Could not upload storefront music")
-        raise HTTPException(503, "فضای ذخیره‌سازی در دسترس نیست") from error
-    try:
-        db.music_tracks.insert_one(track)
-    except PyMongoError as error:
-        logger.exception("Could not publish storefront music")
-        try:
-            # A write can succeed before the database connection reports an error.
-            if db.music_tracks.find_one({"id": track["id"]}):
-                return
-            storage.remove_object(config.minio_bucket, track["key"])
-        except Exception:
-            logger.exception("Could not reconcile an unsuccessful music upload")
-        raise HTTPException(503, "ثبت آهنگ انجام نشد. دوباره تلاش کنید.") from error
-
-
 @router.get("/music")
 def public_music(response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -153,7 +132,10 @@ async def upload_music(
         "created_at": now(),
         "deleting": False,
     }
-    await run_in_threadpool(_publish_track, track, content)
+    await run_in_threadpool(
+        publish_media, db.music_tracks, track, content, MUSIC_TYPE,
+        registration_error="ثبت آهنگ انجام نشد. دوباره تلاش کنید.",
+    )
     return _admin_payload(track)
 
 

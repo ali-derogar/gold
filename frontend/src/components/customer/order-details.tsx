@@ -3,7 +3,8 @@ import { LineContents } from '@/components/pack-contents';
 import { useStore } from '@/components/providers';
 import { Breadcrumb, ErrorState, Loading, Price, useLoad } from '@/components/ui';
 import { api } from '@/lib/api';
-import { cartLineKey, orderItemImage } from '@/lib/cart';
+import { orderLineKey } from '@/lib/cart';
+import { fallbackToPlaceholder } from '@/lib/image-fallback';
 import type { Order } from '@/lib/types';
 import { date, money, statuses } from '@/lib/types';
 import {
@@ -33,6 +34,7 @@ export function OrderDetails({ id }: { id: string }) {
     setData,
   } = useLoad<Order>(user ? '/orders/' + id : null);
   const expiresAt = Date.parse(order?.expires_at ?? '');
+  const status = order?.status;
   const [busy, setBusy] = useState(false);
   const [accountName, setAccountName] = useState('');
   const pendingAction = useRef<AbortController | null>(null);
@@ -44,16 +46,11 @@ export function OrderDetails({ id }: { id: string }) {
     };
   }, [id, user?.id]);
   useEffect(() => {
-    if (order?.status === 'starting' || order?.status === 'verifying') {
-      const timer = setInterval(refresh, 15000);
-      return () => clearInterval(timer);
-    }
+    if (loading || (status !== 'pending' && status !== 'starting' && status !== 'verifying')) return;
     const remaining = expiresAt - Date.now();
-    if (order?.status === 'pending' && remaining > 0) {
-      const timer = setTimeout(refresh, remaining);
-      return () => clearTimeout(timer);
-    }
-  }, [order?.status, expiresAt, refresh]);
+    const timer = setTimeout(refresh, status === 'pending' && remaining > 0 ? remaining : 15000);
+    return () => clearTimeout(timer);
+  }, [status, expiresAt, loading, refresh]);
   const needsAccountName = !!user && !isCheckoutNameComplete(user.name);
   const nameReady = !needsAccountName || isCheckoutNameComplete(accountName);
 
@@ -147,7 +144,7 @@ export function OrderDetails({ id }: { id: string }) {
       <Breadcrumb current="جزئیات سفارش" />
       <header className="section-head order-detail-masthead">
         <div>
-          
+          <span className="eyebrow">YOUR ORDER / ZARRIN DELIVERY</span>
           <h1 className="order-heading">
             سفارش <b dir="ltr">{order.number}</b>
           </h1>
@@ -229,7 +226,7 @@ export function OrderDetails({ id }: { id: string }) {
         <section className="order-progress-panel" aria-label="مراحل سفارش">
           <div className="section-head">
             <div>
-              
+              <span className="eyebrow">ZARRIN / DELIVERY</span>
               <h2>مسیر سفارش</h2>
             </div>
             <span className="muted">{statuses[order.status]}</span>
@@ -249,26 +246,34 @@ export function OrderDetails({ id }: { id: string }) {
           <section className="panel order-items-panel">
             <header className="section-head">
               <div>
-
+                <span className="eyebrow">ORDER CONTENTS</span>
                 <h2>محصولات سفارش</h2>
               </div>
               <span className="muted">{money(order.items.length)} قلم</span>
             </header>
-            {order.items.map((l) => (
-              <article className="cart-line order-item-line" key={cartLineKey(l)}>
-                <img src={orderItemImage(l)} alt={l.name} />
-                <div>
-                  <h3>{l.name}</h3>
-                  <LineContents line={l} />
-                  {l.quantity > 1 && l.price > 0 && <small className="gold-unit-price">مبلغ واحد {money(l.price)} تومان</small>}
-                </div>
-                <Price value={l.line_total ?? l.price * l.quantity} />
-              </article>
-            ))}
+            {order.items.map((line) => {
+              const name = line.name || 'مشاهدهٔ محصول';
+              return (
+                <Link
+                  className="cart-line order-item-line"
+                  key={orderLineKey(line)}
+                  href={'/product/id/' + encodeURIComponent(line.product_id)}
+                  aria-label={name}
+                  prefetch={false}
+                >
+                  <img src={line.image || '/placeholder.svg'} alt="" onError={fallbackToPlaceholder} />
+                  <div>
+                    <h3>{name}</h3>
+                    <LineContents line={line} />
+                  </div>
+                  <Price value={line.line_total ?? line.price * line.quantity} />
+                </Link>
+              );
+            })}
           </section>
           <div className="order-details-grid">
             <section className="panel">
-
+              <span className="eyebrow">DELIVERY ADDRESS</span>
               <h3>آدرس تحویل</h3>
               <p>
                 {order.address.name}
@@ -283,7 +288,7 @@ export function OrderDetails({ id }: { id: string }) {
               </p>
             </section>
             <section className="panel">
-
+              <span className="eyebrow">ORDER RECORD</span>
               <h3>اطلاعات سفارش</h3>
               <p>
                 تاریخ ثبت: {date(order.created_at)}

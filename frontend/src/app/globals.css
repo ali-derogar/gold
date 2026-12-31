@@ -1397,6 +1397,9 @@ small {
   font-size: 13px;
   margin-bottom: 5px;
 }
+.order-item-line:is(:hover, :focus-visible) h3 {
+  text-decoration: underline;
+}
 .cart-line p {
   font-size: 11px;
   margin-bottom: 10px;
@@ -1852,7 +1855,7 @@ small {
 }
 .admin-grid {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   gap: 25px;
 }
 .chart {
@@ -1953,22 +1956,6 @@ small {
   padding-right: 40px;
   font-size: 11px;
 }
-.admin-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 10px;
-}
-.admin-badge i {
-  display: block;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--green);
-}
-.admin-badge.inactive i {
-  background: #aaa;
-}
 .admin-form {
   max-width: 1000px;
 }
@@ -2064,11 +2051,6 @@ small {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.media-item > div:last-child {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
 }
 .media-item small {
   font-size: 9px;
@@ -2188,7 +2170,7 @@ small {
     grid-template-columns: repeat(4, 1fr);
   }
   .admin-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .admin-category-list {
     grid-template-columns: repeat(2, 1fr);

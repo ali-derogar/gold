@@ -205,10 +205,62 @@
       ]
     ]
   },
+  "GET /api/admin/category-artworks": {
+    "status": "200",
+    "operationId": "artworks_api_admin_category_artworks_get",
+    "parameters": [
+      [
+        "kind",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "POST /api/admin/category-artworks": {
+    "status": "201",
+    "operationId": "save_artwork_api_admin_category_artworks_post",
+    "parameters": []
+  },
   "GET /api/about": {
     "status": "200",
     "operationId": "public_about_api_about_get",
-    "parameters": []
+    "parameters": [
+      [
+        "footer",
+        "query",
+        false
+      ]
+    ]
   },
   "GET /api/contact": {
     "status": "200",
@@ -249,6 +301,17 @@
   "DELETE /api/admin/about/sections/{section_id}": {
     "status": "200",
     "operationId": "delete_about_section_api_admin_about_sections__section_id__delete",
+    "parameters": [
+      [
+        "section_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "PATCH /api/admin/about/sections/{section_id}/footer": {
+    "status": "200",
+    "operationId": "update_about_section_footer_api_admin_about_sections__section_id__footer_patch",
     "parameters": [
       [
         "section_id",
@@ -386,7 +449,12 @@
         false
       ],
       [
-        "karat",
+        "color",
+        "query",
+        false
+      ],
+      [
+        "size",
         "query",
         false
       ],
@@ -414,6 +482,16 @@
         "limit",
         "query",
         false
+      ],
+      [
+        "rack",
+        "query",
+        false
+      ],
+      [
+        "category_ids",
+        "query",
+        false
       ]
     ]
   },
@@ -430,6 +508,11 @@
         "identifier",
         "path",
         true
+      ],
+      [
+        "by",
+        "query",
+        false
       ]
     ]
   },
@@ -461,6 +544,11 @@
   "POST /api/auth/logout": {
     "status": "200",
     "operationId": "logout_api_auth_logout_post",
+    "parameters": []
+  },
+  "POST /api/auth/refresh": {
+    "status": "200",
+    "operationId": "refresh_api_auth_refresh_post",
     "parameters": []
   },
   "GET /api/me": {
@@ -584,6 +672,17 @@
       ]
     ]
   },
+  "GET /api/orders/checkout/{key}": {
+    "status": "200",
+    "operationId": "lookup_checkout_api_orders_checkout__key__get",
+    "parameters": [
+      [
+        "key",
+        "path",
+        true
+      ]
+    ]
+  },
   "GET /api/orders/{order_id}": {
     "status": "200",
     "operationId": "get_order_api_orders__order_id__get",
@@ -660,6 +759,27 @@
       ]
     ]
   },
+  "GET /api/admin/activity-counts": {
+    "status": "200",
+    "operationId": "activity_counts_api_admin_activity_counts_get",
+    "parameters": []
+  },
+  "POST /api/admin/activity/{section}/{item_id}/seen": {
+    "status": "204",
+    "operationId": "mark_activity_seen_api_admin_activity__section___item_id__seen_post",
+    "parameters": [
+      [
+        "section",
+        "path",
+        true
+      ],
+      [
+        "item_id",
+        "path",
+        true
+      ]
+    ]
+  },
   "GET /api/admin/stats": {
     "status": "200",
     "operationId": "admin_stats_api_admin_stats_get",
@@ -695,11 +815,6 @@
         false
       ]
     ]
-  },
-  "GET /api/admin/integrations": {
-    "status": "200",
-    "operationId": "integrations_api_admin_integrations_get",
-    "parameters": []
   },
   "GET /api/admin/order-sms": {
     "status": "200",
@@ -865,6 +980,21 @@
     "operationId": "create_product_api_admin_products_post",
     "parameters": []
   },
+  "POST /api/admin/products/bulk/preview": {
+    "status": "200",
+    "operationId": "preview_bulk_products_api_admin_products_bulk_preview_post",
+    "parameters": []
+  },
+  "PUT /api/admin/products/bulk": {
+    "status": "200",
+    "operationId": "update_bulk_products_api_admin_products_bulk_put",
+    "parameters": []
+  },
+  "POST /api/admin/products/bulk/delete": {
+    "status": "200",
+    "operationId": "delete_bulk_products_api_admin_products_bulk_delete_post",
+    "parameters": []
+  },
   "PUT /api/admin/products/{pid}": {
     "status": "200",
     "operationId": "update_product_api_admin_products__pid__put",
@@ -1028,6 +1158,103 @@
         false
       ],
       [
+        "customer_id",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/admin/orders/export": {
+    "status": "200",
+    "operationId": "admin_orders_export_api_admin_orders_export_get",
+    "parameters": [
+      [
+        "status",
+        "query",
+        false
+      ],
+      [
+        "min_total",
+        "query",
+        false
+      ],
+      [
+        "max_total",
+        "query",
+        false
+      ],
+      [
+        "customer_id",
+        "query",
+        false
+      ],
+      [
+        "q",
+        "query",
+        false
+      ],
+      [
+        "page",
+        "query",
+        false
+      ],
+      [
+        "limit",
+        "query",
+        false
+      ],
+      [
+        "sort",
+        "query",
+        false
+      ],
+      [
+        "date_from",
+        "query",
+        false
+      ],
+      [
+        "date_to",
+        "query",
+        false
+      ]
+    ]
+  },
+  "GET /api/admin/orders/payment-queue": {
+    "status": "200",
+    "operationId": "admin_payment_queue_api_admin_orders_payment_queue_get",
+    "parameters": [
+      [
         "q",
         "query",
         false
@@ -1062,6 +1289,17 @@
   "PATCH /api/admin/orders/{oid}": {
     "status": "200",
     "operationId": "update_order_api_admin_orders__oid__patch",
+    "parameters": [
+      [
+        "oid",
+        "path",
+        true
+      ]
+    ]
+  },
+  "POST /api/admin/orders/{oid}/verify-payment": {
+    "status": "200",
+    "operationId": "admin_recheck_payment_api_admin_orders__oid__verify_payment_post",
     "parameters": [
       [
         "oid",
@@ -1119,6 +1357,33 @@
         "date_to",
         "query",
         false
+      ]
+    ]
+  },
+  "PATCH /api/admin/customers/{customer_id}": {
+    "status": "200",
+    "operationId": "update_customer_api_admin_customers__customer_id__patch",
+    "parameters": [
+      [
+        "customer_id",
+        "path",
+        true
+      ]
+    ]
+  },
+  "PUT /api/admin/customers/{customer_id}/addresses/{address_id}": {
+    "status": "200",
+    "operationId": "update_customer_address_api_admin_customers__customer_id__addresses__address_id__put",
+    "parameters": [
+      [
+        "customer_id",
+        "path",
+        true
+      ],
+      [
+        "address_id",
+        "path",
+        true
       ]
     ]
   },
@@ -1255,11 +1520,7 @@
     "status": "200",
     "operationId": "music_content_api_music__track_id__content_get",
     "parameters": [
-      [
-        "track_id",
-        "path",
-        true
-      ]
+      ["track_id", "path", true]
     ]
   },
   "GET /api/admin/music": {
@@ -1276,52 +1537,20 @@
     "status": "204",
     "operationId": "delete_music_api_admin_music__track_id__delete",
     "parameters": [
-      [
-        "track_id",
-        "path",
-        true
-      ]
+      ["track_id", "path", true]
     ]
   },
   "GET /api/admin/dashboard/{section}": {
     "status": "200",
     "operationId": "business_dashboard_api_admin_dashboard__section__get",
     "parameters": [
-      [
-        "section",
-        "path",
-        true
-      ],
-      [
-        "q",
-        "query",
-        false
-      ],
-      [
-        "page",
-        "query",
-        false
-      ],
-      [
-        "limit",
-        "query",
-        false
-      ],
-      [
-        "sort",
-        "query",
-        false
-      ],
-      [
-        "date_from",
-        "query",
-        false
-      ],
-      [
-        "date_to",
-        "query",
-        false
-      ]
+      ["section", "path", true],
+      ["q", "query", false],
+      ["page", "query", false],
+      ["limit", "query", false],
+      ["sort", "query", false],
+      ["date_from", "query", false],
+      ["date_to", "query", false]
     ]
   },
   "GET /api/admin/system/thresholds": {
@@ -1343,11 +1572,7 @@
     "status": "200",
     "operationId": "system_history_api_admin_system_history_get",
     "parameters": [
-      [
-        "range",
-        "query",
-        false
-      ]
+      ["range", "query", false]
     ]
   }
 }

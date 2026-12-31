@@ -1,14 +1,14 @@
 'use client';
 import { ImageField, Title } from '@/components/admin-widgets';
 import { MoneyInput } from '@/components/money-input';
-import { galleryHeroImage } from '@/lib/gallery-images';
 import { useStore } from '@/components/providers';
 import { ErrorState, Loading, useLoad } from '@/components/ui';
 import { AdminAbout } from '@/components/website-admin';
 import { MapPicker } from '@/components/admin/map-picker';
 import { api } from '@/lib/api';
+import { homeCategories, homeCategoryLimit } from '@/lib/home-categories';
 import { mapShareUrl } from '@/lib/map';
-import type { Store } from '@/lib/types';
+import { categoryLabel, flattenCategories, money, type Category, type Store } from '@/lib/types';
 import { Save } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -18,6 +18,65 @@ type SettingsDraft = Omit<Store, 'shipping_fee' | 'free_shipping_threshold'> & {
   shipping_fee: string;
   free_shipping_threshold: string;
 };
+
+function HomeCategoryFields({
+  categoryIds,
+  onChange,
+}: {
+  categoryIds: string[] | null;
+  onChange: (ids: string[] | null) => void;
+}) {
+  const { data: categories, loading, error, refresh } = useLoad<Category[]>('/categories/tree');
+  if (loading) return <Loading label="در حال دریافت دسته‌بندی‌ها…" />;
+  if (error || !categories) return <ErrorState message={error} retry={refresh} />;
+
+  const options = flattenCategories(categories);
+  const selected = categoryIds ?? homeCategories(categories).map((category) => category.id);
+  return (
+    <div className="admin-settings-category-fields">
+      <p className="admin-note">دسته‌بندی کارت‌های بخش «دنبال چه چیزی می‌گردید؟» را انتخاب کنید.</p>
+      {categoryIds == null && <p className="admin-note">در حالت خودکار، سه دسته‌بندی اصلی اول نمایش داده می‌شوند.</p>}
+      <div className="form-grid">
+        {Array.from({ length: homeCategoryLimit }, (_, index) => {
+          const currentId = selected[index] ?? '';
+          return (
+            <label key={index}>
+              دسته‌بندی کارت {money(index + 1)}
+              <select
+                value={currentId}
+                onChange={(event) => {
+                  const id = event.target.value;
+                  const next = [...selected];
+                  const previousIndex = selected.indexOf(id);
+                  if (id && previousIndex !== -1) next[previousIndex] = currentId;
+                  next[index] = id;
+                  onChange(next);
+                }}
+              >
+                <option value="">بدون دسته‌بندی</option>
+                {currentId && !options.some((category) => category.id === currentId) && (
+                  <option value={currentId}>دسته‌بندی در دسترس نیست</option>
+                )}
+                {options.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {categoryLabel(categories, category.id)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          );
+        })}
+      </div>
+      {categoryIds != null && (
+        <div className="admin-settings-entity-links">
+          <button type="button" className="btn outline small" onClick={() => onChange(null)}>
+            بازگشت به انتخاب خودکار
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function AdminSettings() {
   const { data, loading, error, refresh } = useLoad<Store>('/store'),
@@ -45,21 +104,31 @@ export function AdminSettings() {
     | 'home_hero_description'
     | 'home_hero_primary_cta'
     | 'home_hero_secondary_cta'
+    | 'home_hero_index'
+    | 'home_hero_note_title'
+    | 'home_hero_note_subtitle'
     | 'home_hero_image_alt'
+    | 'home_ticker'
+    | 'home_categories_kicker'
     | 'home_categories_title'
     | 'home_categories_emphasis'
     | 'home_categories_cta'
+    | 'home_arrivals_kicker'
     | 'home_arrivals_title'
     | 'home_arrivals_description'
     | 'home_arrivals_cta'
+    | 'home_editorial_kicker'
     | 'home_editorial_title'
     | 'home_editorial_emphasis'
     | 'home_editorial_description'
     | 'home_editorial_cta'
+    | 'home_sale_kicker'
     | 'home_sale_title'
     | 'home_sale_emphasis'
     | 'home_sale_cta'
     | 'home_sale_description'
+    | 'home_sale_product_cta'
+    | 'home_manifesto_kicker'
     | 'home_manifesto_title'
     | 'home_manifesto_emphasis'
     | 'home_manifesto_description'
@@ -70,15 +139,24 @@ export function AdminSettings() {
     | 'home_promise_2_description'
     | 'home_promise_3_title'
     | 'home_promise_3_description'
+    | 'header_motto'
+    | 'header_sale_cta'
+    | 'footer_cta_kicker'
+    | 'footer_cta_title'
+    | 'footer_cta_emphasis'
+    | 'footer_cta_button'
+    | 'footer_marquee'
     | 'footer_products_heading'
     | 'footer_guide_heading'
     | 'footer_contact_heading'
     | 'footer_copyright_label'
   >;
   type HomeTextListKey =
+    | 'home_editorial_image_kickers'
     | 'home_editorial_image_titles'
     | 'home_editorial_image_alts';
   type HomeToggleKey =
+    | 'home_show_ticker'
     | 'home_show_categories'
     | 'home_show_arrivals'
     | 'home_show_editorial'
@@ -104,7 +182,12 @@ export function AdminSettings() {
     </label>
   );
   const listField = (key: HomeTextListKey, index: number, label: string) => {
-    const fallbacks = key === 'home_editorial_image_titles' ? ['گردنبند و آویز', 'انگشترهای طلا'] : ['گردنبند طلا', 'انگشتر طلا'];
+    const fallbacks =
+      key === 'home_editorial_image_kickers'
+        ? ['ZARRIN JEWELRY / 01', 'GOLD DETAILS / 02']
+        : key === 'home_editorial_image_titles'
+          ? ['جزئیات درخشان', 'انتخاب شخصی شما']
+          : ['زیورآلات طلای گالری زرین', 'جزئیات یک قطعه طلا'];
     return (
       <label>
         {label}
@@ -124,8 +207,9 @@ export function AdminSettings() {
     );
   };
   const toggleLabels: [HomeToggleKey, string][] = [
+    ['home_show_ticker', 'نوار متحرک'],
     ['home_show_categories', 'دسته‌بندی‌ها'],
-    ['home_show_arrivals', 'منتخب گالری'],
+    ['home_show_arrivals', 'تازه‌رسیده‌ها'],
     ['home_show_editorial', 'تصاویر و داستان کالکشن'],
     ['home_show_sales', 'پیشنهادهای تخفیف'],
     ['home_show_manifesto', 'راهنمای انتخاب'],
@@ -159,6 +243,7 @@ export function AdminSettings() {
               method: 'PUT',
               body: JSON.stringify({
                 ...form,
+                home_category_ids: form.home_category_ids?.filter(Boolean) ?? null,
                 shipping_fee: Number(form.shipping_fee),
                 free_shipping_threshold: Number(form.free_shipping_threshold),
               }),
@@ -359,7 +444,8 @@ export function AdminSettings() {
                   <h3 id="home-hero-settings">بنر اصلی</h3>
                   <ImageField
                     label="تصویر بنر"
-                    value={form.hero_image ? galleryHeroImage(form.hero_image) : ''}
+                    ratioHint="تصویر افقی با نسبت پیشنهادی ۱۶:۹، مثلاً ۱۶۰۰ در ۹۰۰ پیکسل. در موبایل کناره‌های تصویر برش می‌خورند."
+                    value={form.hero_image}
                     change={(url) => change('hero_image', url)}
                   />
                   <div className="form-grid">
@@ -368,14 +454,23 @@ export function AdminSettings() {
                     {textField('home_hero_emphasis', 'ادامهٔ تیتر با رنگ تأکیدی', 100)}
                     {textField('home_hero_image_alt', 'متن جایگزین تصویر', 200)}
                     {textField('home_hero_description', 'متن معرفی', 500, true)}
+                    {textField('home_hero_index', 'نوشتهٔ گوشهٔ بنر', 120)}
                     {textField('home_hero_primary_cta', 'متن دکمهٔ اصلی', 80)}
                     {textField('home_hero_secondary_cta', 'متن پیوند راهنمای خرید', 80)}
+                    {textField('home_hero_note_title', 'عنوان کارت دسته‌بندی', 100)}
+                    {textField('home_hero_note_subtitle', 'زیرعنوان کارت دسته‌بندی', 120)}
                   </div>
                 </section>
                 <section className="admin-settings-subpanel" aria-labelledby="home-header-settings">
-                  <h3 id="home-header-settings">نشان گالری</h3>
+                  <h3 id="home-header-settings">سربرگ و نوار متحرک</h3>
+                  <div className="form-grid">
+                    {textField('header_motto', 'نوشتهٔ بالای سربرگ', 120)}
+                    {textField('header_sale_cta', 'پیوند تخفیف‌ها', 80)}
+                    {textField('home_ticker', 'متن نوار متحرک', 120)}
+                  </div>
                   <ImageField
                     label="لوگوی فروشگاه"
+                    ratioHint="لوگوی افقی با نسبت پیشنهادی ۲:۱، مثلاً ۸۰۰ در ۴۰۰ پیکسل."
                     value={form.logo || ''}
                     change={(url) => change('logo', url)}
                   />
@@ -385,7 +480,12 @@ export function AdminSettings() {
                   aria-labelledby="home-categories-settings"
                 >
                   <h3 id="home-categories-settings">دسته‌بندی‌ها</h3>
+                  <HomeCategoryFields
+                    categoryIds={form.home_category_ids ?? null}
+                    onChange={(ids) => change('home_category_ids', ids)}
+                  />
                   <div className="form-grid">
+                    {textField('home_categories_kicker', 'متن بالای عنوان', 100)}
                     {textField('home_categories_title', 'عنوان', 100)}
                     {textField('home_categories_emphasis', 'ادامهٔ عنوان', 100)}
                     {textField('home_categories_cta', 'متن پیوند همهٔ محصولات', 80)}
@@ -395,8 +495,9 @@ export function AdminSettings() {
                   className="admin-settings-subpanel"
                   aria-labelledby="home-arrivals-settings"
                 >
-                  <h3 id="home-arrivals-settings">منتخب گالری</h3>
+                  <h3 id="home-arrivals-settings">تازه‌رسیده‌ها</h3>
                   <div className="form-grid">
+                    {textField('home_arrivals_kicker', 'متن بالای عنوان', 100)}
                     {textField('home_arrivals_title', 'عنوان', 100)}
                     {textField('home_arrivals_description', 'توضیح بخش', 300, true)}
                     {textField('home_arrivals_cta', 'متن پیوند محصولات', 80)}
@@ -408,6 +509,7 @@ export function AdminSettings() {
                 >
                   <h3 id="home-editorial-settings">تصویرها و داستان کالکشن</h3>
                   <div className="form-grid">
+                    {textField('home_editorial_kicker', 'متن بالای عنوان', 100)}
                     {textField('home_editorial_title', 'عنوان', 100)}
                     {textField('home_editorial_emphasis', 'ادامهٔ عنوان', 100)}
                     {textField('home_editorial_description', 'توضیح', 500, true)}
@@ -418,6 +520,7 @@ export function AdminSettings() {
                       <div className="admin-settings-image-card" key={i}>
                         <ImageField
                           label={'تصویر کالکشن ' + (i + 1)}
+                          ratioHint="تصویر عمودی با نسبت پیشنهادی ۳:۴، مثلاً ۹۰۰ در ۱۲۰۰ پیکسل."
                           value={form.editorial_images?.[i] || ''}
                           change={(url) => {
                             const images = [...(form.editorial_images || [])];
@@ -425,6 +528,7 @@ export function AdminSettings() {
                             change('editorial_images', images);
                           }}
                         />
+                        {listField('home_editorial_image_kickers', i, 'نوشتهٔ کوچک روی تصویر')}
                         {listField('home_editorial_image_titles', i, 'عنوان روی تصویر')}
                         {listField('home_editorial_image_alts', i, 'متن جایگزین تصویر')}
                       </div>
@@ -434,10 +538,12 @@ export function AdminSettings() {
                 <section className="admin-settings-subpanel" aria-labelledby="home-sale-settings">
                   <h3 id="home-sale-settings">پیشنهادهای تخفیف</h3>
                   <div className="form-grid">
+                    {textField('home_sale_kicker', 'متن بالای عنوان', 100)}
                     {textField('home_sale_title', 'عنوان', 100)}
                     {textField('home_sale_emphasis', 'ادامهٔ عنوان', 100)}
                     {textField('home_sale_cta', 'متن پیوند تخفیف‌ها', 80)}
                     {textField('home_sale_description', 'توضیح محصول', 300, true)}
+                    {textField('home_sale_product_cta', 'متن پیوند محصول', 80)}
                   </div>
                 </section>
                 <section
@@ -446,6 +552,7 @@ export function AdminSettings() {
                 >
                   <h3 id="home-manifesto-settings">راهنمای انتخاب</h3>
                   <div className="form-grid">
+                    {textField('home_manifesto_kicker', 'متن بالای عنوان', 100)}
                     {textField('home_manifesto_title', 'عنوان', 100)}
                     {textField('home_manifesto_emphasis', 'ادامهٔ عنوان', 100)}
                     {textField('home_manifesto_description', 'متن راهنما', 500, true)}
@@ -473,6 +580,28 @@ export function AdminSettings() {
                 >
                   <h3 id="home-footer-settings">پابرگ فروشگاه</h3>
                   <div className="form-grid">
+                    <div className="span-2">
+                      <label>
+                        کد یا لینک اینماد
+                        <textarea
+                          value={form.enamad_url ?? ''}
+                          dir="ltr"
+                          rows={3}
+                          maxLength={4000}
+                          placeholder="https://trustseal.enamad.ir/?id=...&Code=..."
+                          aria-describedby="enamad-url-help"
+                          onChange={(e) => change('enamad_url', e.target.value)}
+                        />
+                      </label>
+                      <small id="enamad-url-help" className="admin-note">
+                        کد کامل HTML دریافتی از پنل اینماد را اینجا بچسبانید. لینک استعلام یا تصویر هم پذیرفته می‌شود.
+                      </small>
+                    </div>
+                    {textField('footer_cta_kicker', 'متن بالای دعوت به خرید', 100)}
+                    {textField('footer_cta_title', 'عنوان دعوت به خرید', 100)}
+                    {textField('footer_cta_emphasis', 'ادامهٔ عنوان', 100)}
+                    {textField('footer_cta_button', 'متن دکمه', 80)}
+                    {textField('footer_marquee', 'متن نوار متحرک پابرگ', 120)}
                     {textField('footer_products_heading', 'عنوان ستون محصولات', 80)}
                     {textField('footer_guide_heading', 'عنوان ستون راهنما', 80)}
                     {textField('footer_contact_heading', 'عنوان ستون تماس', 80)}

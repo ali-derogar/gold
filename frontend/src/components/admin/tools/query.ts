@@ -1,10 +1,24 @@
 'use client';
 import { useLoad } from '@/components/ui';
+import { isISODate } from '@/lib/jalali';
 import { type Paginated } from '@/lib/types';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 type Values = Record<string, string>;
+
+function getRangeError(values: Values) {
+  const { date_from, date_to } = values;
+  if ((date_from && !isISODate(date_from)) || (date_to && !isISODate(date_to))) return 'تاریخ واردشده معتبر نیست.';
+  if (date_from && date_to && date_from > date_to) return 'تاریخ شروع نباید بعد از پایان باشد.';
+
+  const low = values.min_price ?? values.min_total;
+  const high = values.max_price ?? values.max_total;
+  if ([low, high].some((amount) => amount && !/^\d+$/.test(amount))) return 'مبلغ واردشده معتبر نیست.';
+  if (low && high && Number(low) > Number(high)) return 'حداقل مبلغ نباید بیشتر از حداکثر باشد.';
+  return '';
+}
+
 export function useAdminQuery(base: string, defaults: Values = {}, local = false) {
   const url = useSearchParams().toString(),
     router = useRouter();
@@ -61,7 +75,7 @@ export function useAdminQuery(base: string, defaults: Values = {}, local = false
     for (const key of ['q', 'status', 'date_from', 'date_to', 'rating', 'product_id'])
       if (key in next) next[key] = '';
     const blank = Object.fromEntries(Object.keys(current.current).map((k) => [k, '']));
-    update({ ...blank, ...next, ticket: current.current.ticket || '' });
+    update({ ...blank, ...next, ticket: current.current.ticket || '', message: current.current.message || '' });
   };
   const query = new URLSearchParams(
     Object.entries(values).filter(([k, v]) => v !== '' || !!JSON.parse(defaultKey)[k]),
@@ -77,11 +91,14 @@ export function useAdminQuery(base: string, defaults: Values = {}, local = false
     query,
     href,
     defaults: JSON.parse(defaultKey) as Values,
+    rangeError: getRangeError(values),
   };
 }
 export type AdminQuery = ReturnType<typeof useAdminQuery>;
-export function useAdminList<T>(endpoint: string, state: AdminQuery) {
-  const load = useLoad<Paginated<T>>(endpoint + '?' + state.query);
+export function useAdminList<T>(endpoint: string, state: AdminQuery, selection?: 'ticket' | 'message') {
+  const query = new URLSearchParams(state.query);
+  if (selection) query.delete(selection);
+  const load = useLoad<Paginated<T>>(state.rangeError ? null : endpoint + '?' + query.toString());
   useEffect(() => {
     if (load.data && String(load.data.page) !== state.values.page)
       state.update({ page: String(load.data.page) }, true);

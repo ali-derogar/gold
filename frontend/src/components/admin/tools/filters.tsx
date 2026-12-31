@@ -16,6 +16,10 @@ export type Filter = {
   amount?: boolean;
 };
 export const chronological = { newest: 'جدیدترین', oldest: 'قدیمی‌ترین' };
+const linkFilters: Record<string, { label: string; text: string }> = {
+  product_id: { label: 'محصول', text: 'محصول انتخاب‌شده' },
+  customer_id: { label: 'مشتری', text: 'مشتری انتخاب‌شده' },
+};
 export function AmountFilter({
   label,
   value,
@@ -50,21 +54,11 @@ export function AdminFilters({
   const { values: v, update } = state;
   const [expanded, setExpanded] = useState(true);
   useEffect(() => setExpanded(window.innerWidth >= 768), []);
-  const [low, high] = [
-    'min_price' in v ? 'min_price' : 'min_total',
-    'max_price' in v ? 'max_price' : 'max_total',
-  ];
-  const error =
-    v.date_from && v.date_to && v.date_from > v.date_to
-      ? 'تاریخ شروع نباید بعد از پایان باشد.'
-      : v[low] && v[high] && Number(v[low]) > Number(v[high])
-        ? 'حداقل مبلغ نباید بیشتر از حداکثر باشد.'
-        : '';
   const active = Object.entries(v).filter(
     ([k, value]) =>
       value &&
       (fields.some((f) => f.key === k) ||
-        ['q', 'date_from', 'date_to', 'product_id'].includes(k) ||
+        ['q', 'date_from', 'date_to'].includes(k) || Object.hasOwn(linkFilters, k) ||
         (k === 'sort' && value !== state.defaults[k])),
   );
   return (
@@ -171,9 +165,9 @@ export function AdminFilters({
           {extra}
         </div>
       </details>
-      {error && (
+      {state.rangeError && (
         <p className="error-inline" role="alert">
-          {error}
+          {state.rangeError}
         </p>
       )}
       {active.length > 0 && (
@@ -189,14 +183,12 @@ export function AdminFilters({
                     ? 'از تاریخ'
                     : key === 'date_to'
                       ? 'تا تاریخ'
-                      : key === 'product_id'
-                        ? 'محصول'
-                        : f?.label || key;
+                      : linkFilters[key]?.label || f?.label || key;
             const text = key.startsWith('date_')
               ? jalaliText(value)
               : key === 'sort'
                 ? sorts[value]
-                : f?.options?.[value] || (key === 'product_id' ? 'محصول انتخاب‌شده' : value);
+                : f?.options?.[value] || linkFilters[key]?.text || value;
             return (
               <button
                 type="button"
@@ -222,23 +214,33 @@ export function AdminResults<T>({
   state,
   children,
   empty = 'هنوز رکوردی ثبت نشده است.',
+  keepResultsOnRefresh = false,
 }: {
   load: ReturnType<typeof useLoad<Paginated<T>>>;
   state: AdminQuery;
   children: (items: T[]) => ReactNode;
   empty?: string;
+  keepResultsOnRefresh?: boolean;
 }) {
-  if (load.loading) return <Loading />;
-  if (load.error) return <ErrorState message={load.error} retry={load.refresh} />;
+  if (state.rangeError) return null;
+  const showPrevious = keepResultsOnRefresh && load.data;
+  if (load.loading && !showPrevious) return <Loading />;
+  if (load.error && !showPrevious) return <ErrorState message={load.error} retry={load.refresh} />;
   const data = load.data,
     filtered = Object.entries(state.values).some(
       ([k, v]) =>
-        !['page', 'limit', 'sort', 'returnTo', 'ticket'].includes(k) &&
+        !['page', 'limit', 'sort', 'returnTo', 'ticket', 'message'].includes(k) &&
         v &&
         (v !== state.defaults[k] || k === 'status'),
     );
   return (
     <>
+      {load.error && (
+        <div className="system-stale-banner" role="status">
+          به‌روزرسانی فهرست انجام نشد. آخرین نتایج نمایش داده می‌شوند.
+          <button type="button" className="btn outline small" onClick={load.refresh} disabled={load.loading}>تلاش دوباره</button>
+        </div>
+      )}
       <div className="admin-results-heading">
         <span aria-live="polite">{money(data?.total || 0)} نتیجه</span>
         <label>

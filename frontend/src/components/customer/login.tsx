@@ -4,7 +4,7 @@ import { useStore } from '@/components/providers';
 import { StoreLogo } from '@/components/store-logo';
 import { post } from '@/lib/api';
 import type { User } from '@/lib/types';
-import { digits, money } from '@/lib/types';
+import { digits, money, normalizeMobile } from '@/lib/types';
 import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -23,30 +23,50 @@ export function Login({
   const [enteredPhone, setPhone] = useState(''),
     [name, setName] = useState(''),
     [code, setCode] = useState(''),
-    [sent, setSent] = useState(false),
-    [dev, setDev] = useState(''),
+    [showCode, setShowCode] = useState(false),
     [error, setError] = useState(''),
-    [busy, setBusy] = useState(false),
-    [cooldown, setCooldown] = useState(0);
-  const phone = verificationPhone ?? enteredPhone;
+    [busy, setBusy] = useState(false);
+  const [challenge, setChallenge] = useState<{ phone: string; developmentCode: string; retryAt: number; expiresAt: number } | null>(null);
+  const [clock, setClock] = useState(0);
+  const phone = normalizeMobile(verificationPhone ?? enteredPhone);
+  const currentChallenge = challenge?.phone === phone ? challenge : null;
+  const sent = showCode && currentChallenge !== null;
+  const expired = sent && currentChallenge.expiresAt <= clock;
+  const canReuse = !sent && currentChallenge !== null && currentChallenge.expiresAt > clock;
+  const cooldown = Math.max(0, Math.ceil(((currentChallenge?.retryAt ?? 0) - clock) / 1000));
+  const timingChallenge = challenge !== null && clock < Math.max(challenge.retryAt, challenge.expiresAt);
   const verifyingPhone = verificationPhone !== undefined;
+  const sendLabel = verifyingPhone ? 'دریافت کد تأیید' : intent === 'register' ? 'دریافت کد ساخت حساب' : 'دریافت کد ورود';
+  const verifyLabel = verifyingPhone ? 'تأیید شماره موبایل' : intent === 'register' ? 'تأیید کد و ساخت حساب' : 'تأیید و ورود';
   const { refreshUser } = useStore();
   useEffect(() => {
-    if (!cooldown) return;
-    const id = setInterval(() => setCooldown((n) => Math.max(0, n - 1)), 1000);
-    return () => clearInterval(id);
-  }, [cooldown > 0]);
+    if (!timingChallenge) return;
+    const update = () => setClock(Date.now());
+    const id = window.setInterval(update, 1000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [timingChallenge]);
   const send = async () => {
+    if (busy || (currentChallenge && currentChallenge.retryAt > Date.now())) return;
     setBusy(true);
     setError('');
     try {
-      const result = await post<{ development_code?: string; retry_after?: number }>('/auth/otp', {
+      const result = await post<{ development_code?: string; retry_after?: number; expires_in?: number }>('/auth/otp', {
         phone,
       });
-      setSent(true);
+      const receivedAt = Date.now();
+      setChallenge({
+        phone,
+        developmentCode: result.development_code ?? '',
+        retryAt: receivedAt + (result.retry_after ?? 60) * 1000,
+        expiresAt: receivedAt + (result.expires_in ?? 120) * 1000,
+      });
+      setClock(receivedAt);
+      setShowCode(true);
       setCode('');
-      setCooldown(result.retry_after || 60);
-      setDev(result.development_code || '');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -55,7 +75,20 @@ export function Login({
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!sent) return send();
+    if (busy) return;
+    const submittedAt = Date.now();
+    if (!sent) {
+      if (currentChallenge && currentChallenge.expiresAt > submittedAt) {
+        setShowCode(true);
+        setError('');
+        return;
+      }
+      return send();
+    }
+    if (currentChallenge.expiresAt <= submittedAt) {
+      setClock(submittedAt);
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -73,7 +106,7 @@ export function Login({
   };
   return (
     <div className="login-card">
-      <Link href="/" className="customer-login-logo" aria-label="بازگشت به فروشگاه گالری زرین">
+      <Link href="/" className="customer-login-logo" aria-label="بازگشت به فروشگاه zarrin">
         <StoreLogo alt="گالری زرین" placement="login" />
       </Link>
       <h1>
@@ -84,8 +117,8 @@ export function Login({
             ? 'کد ساخت حساب را وارد کن'
             : 'کد ورود را وارد کن'
           : intent === 'register'
-            ? 'ساخت حساب گالری زرین'
-            : 'ورود به گالری زرین'}
+            ? 'ساخت حساب zarrin'
+            : 'به zarrin خوش اومدی'}
       </h1>
       {!verifyingPhone && <div
         className="summary-row login-method-tabs"
@@ -172,7 +205,7 @@ export function Login({
             {sent ? (
               <input
                 name="one-time-code"
-                disabled={busy}
+                disabled={busy || expired}
                 autoFocus
                 className="otp-field"
                 aria-label={verifyingPhone ? 'کد تأیید شماره حساب' : intent === 'register' ? 'کد ساخت حساب' : 'کد ورود'}
@@ -197,16 +230,16 @@ export function Login({
                   dir="ltr"
                   autoComplete="tel"
                   pattern="(09[0-9]{9}|[+]989[0-9]{9})"
-                  value={phone}
+                  value={verifyingPhone ? phone : enteredPhone}
                   readOnly={verifyingPhone}
-                  onChange={(e) => setPhone(digits(e.target.value))}
+                  onChange={(e) => setPhone(digits(e.target.value).replace(/[\s-]+/g, ''))}
                   required
                 />
               </label>
             )}
-            {dev && sent && (
+            {sent && !expired && currentChallenge.developmentCode && (
               <div className="dev-code">
-                محیط توسعه — ارسال پیامک واقعی غیرفعال است.<strong>{dev}</strong>
+                محیط توسعه — ارسال پیامک واقعی غیرفعال است.<strong>{currentChallenge.developmentCode}</strong>
               </div>
             )}
             {error && (
@@ -214,18 +247,9 @@ export function Login({
                 {error}
               </div>
             )}
-            <button className="btn" disabled={busy}>
-              {busy
-                ? 'لطفاً صبر کنید…'
-                : verifyingPhone
-                  ? sent ? 'تأیید شماره موبایل' : 'دریافت کد تأیید'
-                  : sent
-                  ? intent === 'register'
-                    ? 'تأیید کد و ساخت حساب'
-                    : 'تأیید و ورود'
-                  : intent === 'register'
-                    ? 'دریافت کد ساخت حساب'
-                    : 'دریافت کد ورود'}
+            {expired && <p className="notice" role="status">مهلت استفاده از این کد تمام شده است.</p>}
+            <button className="btn" disabled={busy || expired}>
+              {busy ? 'لطفاً صبر کنید…' : sent ? verifyLabel : canReuse ? 'ادامه با کد دریافت‌شده' : sendLabel}
               <ArrowLeft size={16} />
             </button>
             {sent && (
@@ -235,7 +259,7 @@ export function Login({
                   className="underlined"
                   disabled={busy}
                   onClick={() => {
-                    setSent(false);
+                    setShowCode(false);
                     setCode('');
                     setError('');
                   }}

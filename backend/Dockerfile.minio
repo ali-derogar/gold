@@ -1,0 +1,16 @@
+ARG DOCKER_MIRROR=docker.abrha.net
+FROM ${DOCKER_MIRROR}/library/golang:1.26-alpine AS build
+ARG GOPROXY="https://mirror-go.runflare.com|https://proxy.golang.org,direct"
+# RELEASE.2025-10-15T17-29-55Z fixes CVE-2025-62506 and is available as source.
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOBIN=/out go install -trimpath \
+    -ldflags '-s -w -X github.com/minio/minio/cmd.Version=2025-10-15T17:29:55Z \
+    -X github.com/minio/minio/cmd.ReleaseTag=RELEASE.2025-10-15T17-29-55Z \
+    -X github.com/minio/minio/cmd.CommitID=9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a \
+    -X github.com/minio/minio/cmd.ShortCommitID=9e49d5e7a648 \
+    -X github.com/minio/minio/cmd.CopyrightYear=2025' \
+    github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648
+
+FROM ${DOCKER_MIRROR}/minio/minio:RELEASE.2025-04-22T22-12-26Z
+COPY --from=build /out/minio /usr/bin/minio
+LABEL org.opencontainers.image.version="RELEASE.2025-10-15T17-29-55Z"

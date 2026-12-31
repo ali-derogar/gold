@@ -1,7 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
-  <rect width="600" height="600" fill="#f5eee7"/>
-  <g fill="none" stroke="#8b623b" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
-    <path d="m300 225 58 58-58 92-58-92z"/>
-    <path d="m242 283 58 3 58-3m-58-58-23 58 23 92 23-92z"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800" viewBox="0 0 600 800"><rect width="600" height="800" fill="#f0f5ff"/><circle cx="300" cy="370" r="155" fill="#e2ebff"/><text x="292" y="410" fill="#2855e8" font-family="Arial,Helvetica,sans-serif" font-size="112" text-anchor="middle" font-weight="900" letter-spacing="-8">zarrin</text><text x="300" y="467" fill="#73829a" font-family="Arial,sans-serif" font-size="14" letter-spacing="4" text-anchor="middle">WEAR YOUR ZARRIN</text></svg>

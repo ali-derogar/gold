@@ -23,15 +23,19 @@ export function Track() {
       <Breadcrumb current="پیگیری سفارش" />
       <header className="page-heading store-page-heading tracking-masthead">
         <div>
-
+          <span className="eyebrow">ON ITS WAY / TRACKING</span>
           <h1>سفارشت کجاست؟</h1>
           <p>برای حفظ حریم خصوصی، جزئیات سفارش فقط در حساب خودت نمایش داده می‌شود.</p>
         </div>
-        
+        <span className="page-heading-stamp" dir="ltr">
+          ZARRIN
+          <br />
+          POST
+        </span>
       </header>
       <section className="tracking-service">
         <div>
-
+          <span className="eyebrow">POST TRACKING</span>
           <h2>رهگیری مرسوله پستی</h2>
           <p>کد مرسوله را از جزئیات سفارش بردار و در سامانه شرکت ملی پست وارد کن.</p>
         </div>
@@ -48,7 +52,7 @@ export function Track() {
       <section className="tracking-orders">
         <div className="section-head">
           <div>
-
+            <span className="eyebrow">ORDER HISTORY</span>
             <h2>سفارش‌های تو</h2>
           </div>
         </div>
@@ -60,7 +64,12 @@ export function Track() {
               className="order-search"
               onSubmit={(e) => {
                 e.preventDefault();
-                setSearch(number.trim());
+                const query = number.trim();
+                if (query === search && page === 1) {
+                  refresh();
+                  return;
+                }
+                setSearch(query);
                 setPage(1);
               }}
             >

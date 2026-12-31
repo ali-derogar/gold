@@ -5,8 +5,17 @@ import { Activity, AlertTriangle, Box, CheckCircle2, CircleHelp, Cpu, Database, 
 import { api } from '@/lib/api';
 import { money } from '@/lib/types';
 import { ErrorState, Loading, useLoad } from '@/components/ui';
+import { AdminStatusBadge, type AdminStatusTone } from './status-badge';
 
 type SourceStatus = 'ok' | 'stale' | 'partial' | 'unavailable';
+const systemStatuses = {
+  ok: { label: 'فعال', tone: 'success' },
+  up: { label: 'فعال', tone: 'success' },
+  down: { label: 'قطع', tone: 'danger' },
+  stale: { label: 'نمونه قدیمی', tone: 'warning' },
+  partial: { label: 'ناقص', tone: 'warning' },
+  unavailable: { label: 'ناموجود', tone: 'neutral' },
+} satisfies Record<SourceStatus | 'up' | 'down', { label: string; tone: AdminStatusTone }>;
 type ResourceValue = { value: number | null; sampled_at?: number | null; status?: SourceStatus };
 type SystemMetrics = {
   sampled_at: string | null;
@@ -142,7 +151,7 @@ export function SystemDashboard() {
       <div className="system-dual-grid">
         <section className="admin-card system-service-panel"><div className="section-head"><div><h2>دسترس‌پذیری سرویس‌ها</h2><p className="dashboard-caption">سنجش HTTP و اتصال MongoDB</p></div><Server size={19} /></div>
           <div className="system-service-list">{metrics.data.services.map((service) => <div key={service.name} className="system-service-row">
-            <span className={`service-indicator ${service.status}`} /> <strong>{service.name}</strong><code>{service.target}</code><span className={`service-status ${service.status}`}>{service.status === 'up' ? 'فعال' : service.status === 'down' ? 'قطع' : service.status === 'stale' ? 'نمونه قدیمی' : 'نامشخص'}</span>
+            <strong>{service.name}</strong><code>{service.target}</code><StatusTag status={service.status} />
           </div>)}</div>
           <div className="system-source-row"><span>جمع‌آورندهٔ آمار منابع</span><StatusTag status={metrics.data.sources.sampler?.status} /></div>
         </section>
@@ -203,9 +212,8 @@ function HistoryChart({ title, series, percent, start, end, step }: { title: str
   </article>;
 }
 
-function StatusTag({ status }: { status?: SourceStatus }) {
-  const label = status === 'ok' ? 'فعال' : status === 'stale' ? 'قدیمی' : status === 'partial' ? 'ناقص' : 'ناموجود';
-  return <span className={`system-status-tag ${status === 'partial' ? 'stale' : status || 'unavailable'}`}>{label}</span>;
+function StatusTag({ status = 'unavailable' }: { status?: keyof typeof systemStatuses }) {
+  return <AdminStatusBadge {...systemStatuses[status]} />;
 }
 
 function formatBytes(input: number | null | undefined) {

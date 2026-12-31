@@ -1,167 +1,97 @@
 'use client';
-
-import { ArrowDown, ArrowLeft, ArrowUp, ExternalLink, ImageIcon, Save, X } from 'lucide-react';
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useAdminReturn } from '@/components/admin-tools';
+import { markAdminDraft, useAdminReturn } from '@/components/admin-tools';
 import { MediaPicker, Title } from '@/components/admin-widgets';
 import { MoneyInput } from '@/components/money-input';
 import { useStore } from '@/components/providers';
 import { ErrorState, Loading, useLoad } from '@/components/ui';
 import { api } from '@/lib/api';
-import { MAX_UNIT_QUANTITY, parseQuantity } from '@/lib/cart';
 import { createClientId } from '@/lib/client-id';
-import { categoryLabel, digits, flattenCategories, type Category, type Product } from '@/lib/types';
+import { fallbackToPlaceholder } from '@/lib/image-fallback';
+import type { Category, Product, Variant } from '@/lib/types';
+import { categoryLabel, flattenCategories } from '@/lib/types';
+import { ArrowLeft, ExternalLink, Plus, Save, Trash2, X } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 
-const initial = {
-  name: '', slug: '', sku: '', category_id: '', price: 0, compare_price: 0, stock: 0,
-  karat: 18, size: '', description: '', size_guide: '', images: [] as string[],
-  active: true, featured: false, revision: undefined as number | undefined,
-};
+type VariantDraft = Omit<Variant, 'weight_mg'> & { weight_g: string };
+type ProductDraft = Pick<Product, 'id' | 'name' | 'slug' | 'sku' | 'category_id' | 'images' | 'description' | 'size_guide' | 'active' | 'featured' | 'revision'> & { variants: VariantDraft[] };
+const freshVariant = (): VariantDraft => ({ id: createClientId(), size: '', weight_g: '', karat: 18, price: 0, compare_price: 0, stock: 0 });
+const emptyProduct = (): ProductDraft => ({ id: '', name: '', slug: '', sku: '', category_id: '', images: [], description: '', size_guide: '', variants: [freshVariant()], active: true, featured: false });
+const productImageRatioHint = 'عکس واضح و ترجیحاً مربعی یا عمودی از خود قطعهٔ طلا.';
 
 export function ProductEditor({ id }: { id: string }) {
-  const isNew = id === 'new';
-  const router = useRouter();
-  const returnTo = useAdminReturn('/admin/products');
-  const { toast } = useStore();
-  const product = useLoad<Product>(isNew ? null : '/admin/products/' + id);
-  const categories = useLoad<Category[]>('/categories/tree');
-  const [form, setForm] = useState(initial);
-  const [weight, setWeight] = useState('');
-  const [picker, setPicker] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const submitting = useRef(false);
-  const [error, setError] = useState('');
-
+  const isNew = id === 'new', router = useRouter(), { toast } = useStore();
+  const returnTo = useAdminReturn('/admin/products'), editorForm = useRef<HTMLFormElement>(null), imageHintId = useId();
+  const product = useLoad<Product>(!isNew ? '/admin/products/' + id : null), categories = useLoad<Category[]>('/categories');
+  const [form, setForm] = useState<ProductDraft>(emptyProduct()), [busy, setBusy] = useState(false), [error, setError] = useState(''), [picker, setPicker] = useState(false);
+  const categoryRows = flattenCategories(categories.data || []);
   useEffect(() => {
-    if (isNew) {
-      setForm({ ...initial, sku: 'ZR-' + createClientId().slice(0, 7).toUpperCase() });
-      setWeight('');
-      return;
-    }
+    if (isNew) { setForm(current => ({ ...current, sku: `ZR-${createClientId().slice(0, 8).toUpperCase()}` })); return; }
     if (!product.data) return;
-    const p = product.data;
-    setForm({
-      name: p.name, slug: p.slug, sku: p.sku, category_id: p.category_id,
-      price: p.price, compare_price: p.compare_price, stock: p.stock ?? 0, karat: p.karat ?? 18,
-      size: p.size || '', description: p.description, size_guide: p.size_guide || '',
-      images: p.images, active: p.active, featured: p.featured, revision: p.revision,
-    });
-    setWeight(p.weight_mg ? String(p.weight_mg / 1000) : '');
-  }, [id, isNew, product.data]);
-
-  function update<K extends keyof typeof form>(name: K, value: (typeof form)[K]) {
-    setForm(current => ({ ...current, [name]: value }));
-  }
-
-  function movePhoto(index: number, offset: number) {
-    const reordered = [...form.images];
-    const target = index + offset;
-    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-    update('images', reordered);
-  }
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (submitting.current) return;
-    const normalized = digits(weight).trim().replace(/[٫,]/g, '.');
-    const [whole, fraction = ''] = normalized.split('.');
-    const weightMg = Number(whole) * 1000 + Number(fraction.padEnd(3, '0'));
-    if (!/^\d+(\.\d{1,3})?$/.test(normalized) || weightMg < 1 || weightMg > 100000000) {
-      setError('وزن را به گرم و با حداکثر سه رقم اعشار وارد کنید.');
-      return;
-    }
-    if (!Number.isInteger(form.stock) || form.stock < 0 || form.stock > MAX_UNIT_QUANTITY) {
-      setError('موجودی را به‌صورت تعداد صحیح وارد کنید.');
-      return;
-    }
-    if (form.compare_price && form.compare_price <= form.price) {
-      setError('قیمت پیش از تخفیف باید بیشتر از قیمت هر قطعه باشد.');
-      return;
-    }
-    const submittedForm = event.currentTarget;
-    const slug = form.slug.trim() || form.name.trim().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
-    submitting.current = true;
-    setBusy(true);
+    const value = product.data;
+    const variants = value.variants?.length ? value.variants.map(variant => ({ ...variant, weight_g: variant.weight_mg ? String(Number((variant.weight_mg / 1000).toFixed(3))) : '' })) : [{ ...freshVariant(), weight_g: '', karat: 18, price: value.price || 0, stock: 0 }];
+    setForm({ id: value.id, name: value.name || '', slug: value.slug || '', sku: value.sku || '', category_id: value.category_id || '', images: value.images || [], description: value.description || '', size_guide: value.size_guide || '', variants, active: value.active !== false, featured: Boolean(value.featured), revision: value.revision });
+  }, [isNew, product.data, id]);
+  const update = <K extends keyof ProductDraft>(key: K, value: ProductDraft[K]) => setForm(current => ({ ...current, [key]: value }));
+  const changeVariant = (variantId: string, changes: Partial<VariantDraft>) => update('variants', form.variants.map(variant => variant.id === variantId ? { ...variant, ...changes } : variant));
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (busy) return;
     setError('');
-    try {
-      await api('/admin/products' + (isNew ? '' : '/' + id), {
-        method: isNew ? 'POST' : 'PUT',
-        body: JSON.stringify({ ...form, name: form.name.trim(), sku: form.sku.trim(), slug, size: form.size.trim(), weight_mg: weightMg }),
-      });
-      submittedForm.dispatchEvent(new Event('admin:saved', { bubbles: true }));
-      toast('محصول ذخیره شد');
-      router.push(returnTo);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      submitting.current = false;
-      setBusy(false);
+    if (!form.category_id) return setError('یک دسته‌بندی انتخاب کنید.');
+    if (!form.variants.length) return setError('حداقل یک گزینهٔ سایز و وزن لازم است.');
+    const variants: Variant[] = [];
+    for (const variant of form.variants) {
+      const weight = Math.round(Number(variant.weight_g) * 1000);
+      if (!Number.isInteger(weight) || weight < 1) return setError('وزن هر گزینه را به گرم و با حداکثر سه رقم اعشار وارد کنید.');
+      if (!Number.isInteger(variant.price) || variant.price < 1) return setError('قیمت نهایی همهٔ گزینه‌ها را وارد کنید.');
+      if (variant.compare_price && variant.compare_price <= variant.price) return setError('قیمت قبل از تخفیف باید بیشتر از قیمت نهایی باشد.');
+      if (!Number.isInteger(variant.stock) || variant.stock < 0) return setError('موجودی هر گزینه باید عدد صحیح و صفر یا بیشتر باشد.');
+      variants.push({ id: variant.id, size: variant.size.trim(), weight_mg: weight, karat: variant.karat, price: variant.price, compare_price: variant.compare_price, stock: variant.stock });
     }
-  }
-
-  if (product.loading || categories.loading) return <Loading />;
+    setBusy(true);
+    try {
+      const body = { ...(form.revision !== undefined ? { revision: form.revision } : {}), name: form.name, slug: form.slug, sku: form.sku, category_id: form.category_id, images: form.images, description: form.description, size_guide: form.size_guide || '', variants, active: form.active, featured: form.featured };
+      await api('/admin/products' + (isNew ? '' : '/' + id), { method: isNew ? 'POST' : 'PUT', body: JSON.stringify(body) });
+      editorForm.current?.dispatchEvent(new Event('admin:saved', { bubbles: true }));
+      toast('محصول و گزینه‌های آن ذخیره شدند.'); router.push(returnTo);
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setBusy(false); }
+  };
+  if ((!isNew && product.loading) || categories.loading) return <Loading />;
   if (product.error || categories.error) return <ErrorState message={product.error || categories.error} retry={() => { product.refresh(); categories.refresh(); }} />;
-  const archived = product.data?.catalog_kind === 'legacy';
-  const rows = flattenCategories(categories.data || []);
   return <>
-    <Title title={isNew ? 'زیورآلات جدید' : archived ? product.data?.name || 'محصول بایگانی' : 'ویرایش زیورآلات'} subtitle={archived ? 'محصول بایگانی‌شدهٔ کاتالوگ پیشین' : 'مشخصات، قیمت هر قطعه و موجودی را ثبت کنید.'}>
-      <Link className="btn outline" href={returnTo}>بازگشت <ArrowLeft size={16} /></Link>
-    </Title>
-    {archived ? <div className="panel"><p>کد کالا <bdi>{product.data?.sku}</bdi></p><p>{product.data?.description}</p></div> : <>
-      {!isNew && form.active && <p><Link className="text-link" href={`/product/${encodeURIComponent(product.data?.slug || '')}`} target="_blank" rel="noreferrer">مشاهده در گالری <ExternalLink size={15} /></Link></p>}
-      <form className="admin-form" onSubmit={save}>
-        <fieldset className="gold-admin-product admin-form-fields" disabled={busy}>
-        <section className="panel form-stack">
-          <h2>مشخصات زیورآلات</h2>
-          <div className="gold-admin-fields">
-            <label>نام محصول<input value={form.name} minLength={2} maxLength={180} required onChange={e => update('name', e.target.value)} /></label>
-            <label>کد کالا<input value={form.sku} maxLength={80} required dir="ltr" onChange={e => update('sku', e.target.value)} /></label>
-            <label>دسته‌بندی<select value={form.category_id} required onChange={e => update('category_id', e.target.value)}>
-              <option value="">انتخاب دسته‌بندی</option>
-              {form.category_id && !rows.some(row => row.id === form.category_id) && <option value={form.category_id}>دستهٔ فعلی (غیرفعال)</option>}
-              {rows.map(row => <option key={row.id} value={row.id}>{categoryLabel(categories.data || [], row.id)}</option>)}
-            </select></label>
-            <label>نامک آدرس<input value={form.slug} placeholder="خودکار از نام محصول" maxLength={200} dir="auto" onChange={e => update('slug', e.target.value)} /></label>
-            <label>وزن هر قطعه (گرم)<input value={weight} inputMode="decimal" placeholder="۲٫۴۲۰" required onChange={e => setWeight(e.target.value)} /></label>
-            <label>عیار<input value={Number.isNaN(form.karat) ? '' : form.karat} type="number" min={1} max={24} required onChange={e => update('karat', e.target.valueAsNumber)} /></label>
-            <label>اندازه<input value={form.size} maxLength={100} onChange={e => update('size', e.target.value)} /></label>
-          </div>
-          <label>توضیحات محصول<textarea value={form.description} maxLength={20000} rows={4} onChange={e => update('description', e.target.value)} /></label>
-          <label>راهنمای اندازه<textarea value={form.size_guide} maxLength={5000} rows={3} onChange={e => update('size_guide', e.target.value)} /></label>
+    <Title title={isNew ? 'افزودن زیورآلات' : 'ویرایش محصول'} subtitle="مشخصات محصول و موجودی مستقل هر سایز و وزن را ثبت کنید."><Link className="btn outline" href={returnTo}>بازگشت <ArrowLeft size={15} /></Link></Title>
+    <div className="admin-editor-links">{!isNew && form.active && <Link className="text-link" href={'/product/' + form.slug} target="_blank" rel="noreferrer">مشاهده در فروشگاه <ExternalLink size={14} /></Link>}</div>
+    <form ref={editorForm} className="admin-form jewelry-admin-form" onSubmit={save}>
+      <fieldset className="admin-form-fields" disabled={busy}>
+        <section className="panel"><h2>اطلاعات محصول</h2><div className="form-grid">
+          <label>نام محصول<input required minLength={2} maxLength={180} value={form.name} onChange={event => { const name = event.target.value; setForm(current => ({ ...current, name, ...(isNew ? { slug: name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') } : {}) })); }} /></label>
+          <label>کد کالا<input dir="ltr" required maxLength={80} value={form.sku} onChange={event => update('sku', event.target.value)} /></label>
+          <label>نامک صفحه<input required maxLength={200} value={form.slug} onChange={event => update('slug', event.target.value)} /></label>
+          <label>دسته‌بندی<select required value={form.category_id} onChange={event => update('category_id', event.target.value)}><option value="">انتخاب دسته‌بندی</option>{categoryRows.map(category => <option key={category.id} value={category.id}>{categoryLabel(categories.data || [], category.id) || category.name}</option>)}</select></label>
+          <label className="span-2">توضیحات<textarea maxLength={20000} value={form.description} onChange={event => update('description', event.target.value)} /></label>
+          <label className="span-2">راهنمای سایز<textarea maxLength={5000} placeholder="مثلاً روش تعیین سایز انگشتر" value={form.size_guide || ''} onChange={event => update('size_guide', event.target.value)} /></label>
+        </div></section>
+        <section className="panel"><h2>تصاویر محصول</h2><p className="admin-note">تصویر اول، عکس اصلی فروشگاه است. حداکثر ۱۲ تصویر.</p>
+          <div className="admin-images">{form.images.map((src, index) => <div className="admin-image" key={`${src}-${index}`}><img src={src} alt={`تصویر ${index + 1}`} onError={fallbackToPlaceholder} /><button type="button" aria-label="حذف تصویر" onClick={() => update('images', form.images.filter((_, i) => i !== index))}><X size={13} /></button><div className="image-order-actions"><button type="button" disabled={!index} onClick={() => update('images', [src, ...form.images.filter((_, i) => i !== index)])}>{index ? 'تصویر اصلی' : 'اصلی'}</button><button type="button" disabled={!index} aria-label="جابجایی به قبل" onClick={() => { const images = [...form.images]; [images[index - 1], images[index]] = [images[index], images[index - 1]]; update('images', images); }}>→</button><button type="button" disabled={index === form.images.length - 1} aria-label="جابجایی به بعد" onClick={() => { const images = [...form.images]; [images[index + 1], images[index]] = [images[index], images[index + 1]]; update('images', images); }}>←</button></div></div>)}</div>
+          <button className="btn outline small" type="button" aria-describedby={imageHintId} disabled={form.images.length >= 12} onClick={() => setPicker(true)}><Plus size={15} />افزودن تصویر</button><p className="image-ratio-hint" id={imageHintId}>{productImageRatioHint}</p>
         </section>
-        <section className="panel form-stack">
-          <h2>فروش و موجودی</h2>
-          <div className="gold-admin-fields">
-            <label>قیمت هر قطعه (تومان)<MoneyInput min={1} max={1000000000} required value={form.price || ''} onValueChange={value => update('price', Number(value))} /></label>
-            <label>قیمت پیش از تخفیف (تومان)<MoneyInput max={1000000000} value={form.compare_price || ''} onValueChange={value => update('compare_price', Number(value))} /></label>
-            <label>موجودی (قطعه)<input inputMode="numeric" required value={Number.isNaN(form.stock) ? '' : form.stock} onChange={e => update('stock', parseQuantity(e.target.value))} /></label>
-          </div>
-          <label className="inline-check"><input type="checkbox" checked={form.active} onChange={e => update('active', e.target.checked)} /> نمایش و فروش در گالری</label>
-          <label className="inline-check"><input type="checkbox" checked={form.featured} onChange={e => update('featured', e.target.checked)} /> نمایش در منتخب گالری</label>
+        <section className="panel jewelry-variants-editor"><div className="section-head"><div><h2>گزینه‌های فروش</h2><p className="admin-note">برای هر سایز و وزن، قیمت نهایی و موجودی جداگانه وارد کنید.</p></div><button type="button" className="btn outline small" disabled={form.variants.length >= 200} onClick={() => update('variants', [...form.variants, freshVariant()])}><Plus size={15} />گزینهٔ جدید</button></div>
+          <div className="jewelry-admin-variants">{form.variants.map((variant, index) => <div className="jewelry-admin-variant" key={variant.id}><div className="jewelry-admin-variant-title"><strong>گزینهٔ {index + 1}</strong><button type="button" className="icon-button" aria-label={`حذف گزینه ${index + 1}`} disabled={form.variants.length <= 1} onClick={() => update('variants', form.variants.filter(item => item.id !== variant.id))}><Trash2 size={16} /></button></div>
+            <div className="form-grid"><label>سایز<input maxLength={60} placeholder="مثلاً ۵۴" value={variant.size} onChange={event => changeVariant(variant.id, { size: event.target.value })} /></label>
+              <label>وزن (گرم)<input inputMode="decimal" required placeholder="مثلاً ۲٫۴۲۰" value={variant.weight_g} onChange={event => changeVariant(variant.id, { weight_g: event.target.value.replace(/[^0-9.]/g, '') })} /></label>
+              <label>عیار<select value={variant.karat} onChange={event => changeVariant(variant.id, { karat: Number(event.target.value) })}>{[14, 18, 21, 22, 24].map(value => <option key={value} value={value}>{value} عیار</option>)}</select></label>
+              <label>قیمت نهایی (تومان)<MoneyInput required min={1} max={1_000_000_000} value={variant.price || ''} onValueChange={value => changeVariant(variant.id, { price: Number(value) })} /></label>
+              <label>قیمت پیش از تخفیف (اختیاری)<MoneyInput max={1_000_000_000} value={variant.compare_price || ''} onValueChange={value => changeVariant(variant.id, { compare_price: Number(value) })} /></label>
+              <label>موجودی این ترکیب<input type="number" required min={0} max={100000} value={variant.stock} onChange={event => changeVariant(variant.id, { stock: event.target.value === '' ? 0 : event.target.valueAsNumber })} /></label>
+            </div></div>)}</div>
         </section>
-        <section className="panel form-stack">
-          <h2>تصاویر محصول</h2>
-          <div className="gold-admin-photos">
-            {form.images.map((src, index) => <figure key={src}>
-              <img src={src} alt={index === 0 ? 'تصویر اصلی' : 'تصویر محصول'} />
-              <div>
-                <button className="icon-button" type="button" data-draft-change disabled={!index} onClick={() => movePhoto(index, -1)} aria-label="انتقال تصویر به ابتدا"><ArrowUp size={16} /></button>
-                <button className="icon-button" type="button" data-draft-change disabled={index === form.images.length - 1} onClick={() => movePhoto(index, 1)} aria-label="انتقال تصویر به انتها"><ArrowDown size={16} /></button>
-                <button className="icon-button" type="button" data-draft-change onClick={() => update('images', form.images.filter(image => image !== src))} aria-label="حذف تصویر"><X size={16} /></button>
-              </div>
-            </figure>)}
-          </div>
-          <button type="button" className="btn outline" disabled={form.images.length >= 12} onClick={() => setPicker(true)}><ImageIcon size={17} /> انتخاب تصویر</button>
-        </section>
-        </fieldset>
-        {error && <p className="error-inline" role="alert">{error}</p>}
-        <div className="form-actions gold-admin-save"><button type="submit" className="btn" disabled={busy}><Save size={17} /> {busy ? 'در حال ذخیره…' : 'ذخیره محصول'}</button></div>
-      </form>
-      {picker && <MediaPicker onClose={() => setPicker(false)} onPick={src => {
-        if (!form.images.includes(src)) update('images', [...form.images, src]);
-      }} />}
-    </>}
+        <section className="panel"><div className="form-grid"><label className="inline-check"><input type="checkbox" checked={form.active} onChange={event => update('active', event.target.checked)} />نمایش در فروشگاه</label><label className="inline-check"><input type="checkbox" checked={form.featured} onChange={event => update('featured', event.target.checked)} />محصول منتخب</label></div></section>
+        {error && <div className="error-inline" role="alert">{error}</div>}
+        <div className="form-actions"><button className="btn green" disabled={busy} type="submit"><Save size={16} />{busy ? 'در حال ذخیره…' : 'ذخیرهٔ محصول'}</button><Link className="btn outline" href={returnTo}>انصراف</Link></div>
+      </fieldset>
+    </form>
+    {picker && <MediaPicker ratioHint={productImageRatioHint} onPick={url => { update('images', [...form.images, url]); markAdminDraft(editorForm.current); }} onClose={() => setPicker(false)} />}
   </>;
 }

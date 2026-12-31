@@ -1,0 +1,131 @@
+.admin-shell {
+  --admin-unread-accent: #96743a;
+  --admin-unread-bg: #f6f0e4;
+  --admin-unread-selected-bg: #eee4cf;
+}
+
+.admin-shell [data-status-tone] {
+  --status-ink: #465268;
+  --status-fill: #eef1f5;
+  --status-line: #d6dde7;
+}
+
+.admin-shell [data-status-tone='warning'] {
+  --status-ink: #7d5d24;
+  --status-fill: #f6efdf;
+  --status-line: #e5d4ad;
+}
+
+.admin-shell [data-status-tone='progress'] {
+  --status-ink: #5b34a8;
+  --status-fill: #f3eaff;
+  --status-line: #decaf6;
+}
+
+.admin-shell [data-status-tone='info'] {
+  --status-ink: #665b44;
+  --status-fill: #f1eee7;
+  --status-line: #ded8ca;
+}
+
+.admin-shell [data-status-tone='success'] {
+  --status-ink: #196243;
+  --status-fill: #e6f6ed;
+  --status-line: #bde3cd;
+}
+
+.admin-shell [data-status-tone='payment'] {
+  --status-ink: #0f5f66;
+  --status-fill: #e3f5f5;
+  --status-line: #b4e0e1;
+}
+
+.admin-shell [data-status-tone='danger'] {
+  --status-ink: #9b2a3d;
+  --status-fill: #fcebef;
+  --status-line: #efc2cd;
+}
+
+.admin-shell .admin-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 25px;
+  padding: 3px 8px;
+  border: 1px solid var(--status-line);
+  border-radius: 8px;
+  background: var(--status-fill);
+  color: var(--status-ink);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.admin-status-badge svg {
+  flex: none;
+}
+
+.admin-status-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+
+.admin-shell .data-table tr[data-unread],
+.admin-shell .ticket-list-item[data-unread],
+.admin-shell .review-card[data-unread] {
+  background: var(--admin-unread-bg);
+}
+
+.admin-shell .data-table tr[data-unread] > td:first-child,
+.admin-shell .ticket-list-item[data-unread],
+.admin-shell .review-card[data-unread] {
+  border-inline-start: 3px solid var(--admin-unread-accent);
+}
+
+.admin-shell .data-table tr[data-unread]:is(.selected-row, :hover),
+.admin-shell .ticket-list-item[data-unread]:is(.selected, :hover) {
+  background: var(--admin-unread-selected-bg);
+}
+
+.admin-shell .ticket-list-item[data-unread] strong,
+.admin-shell .data-table tr[data-unread] .contact-message-subject {
+  font-weight: 800;
+}
+
+.admin-shell .ticket-list-item .admin-status-group {
+  flex: 0 1 auto;
+}
+
+.admin-shell .dashboard-distribution-row[data-status-tone] > i b {
+  background: var(--status-ink);
+}
+
+.admin-shell .order-sms-stage[data-status-tone] {
+  border-inline-start: 3px solid var(--status-ink);
+}
+
+.admin-shell .admin-review-meta {
+  margin-block-start: 8px;
+}
+
+@media (max-width: 767px) {
+  .admin-shell .ticket-list-item .admin-status-group {
+    flex-basis: 100%;
+  }
+
+  .admin-shell .admin-contact-table :is(.contact-message-subject, .contact-message-preview) {
+    display: block;
+    max-width: 34vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .admin-shell .admin-contact-table .admin-status-group {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

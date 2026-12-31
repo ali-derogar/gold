@@ -1,14 +1,40 @@
 """Shared category tree and validation helpers."""
 
+import logging
 import re
 import unicodedata
 from fastapi import HTTPException
-from .database import db
+from pymongo.errors import DuplicateKeyError, PyMongoError
+from .database import CATEGORY_TREE_ID, client, db
+
+logger = logging.getLogger(__name__)
 
 
-def _category_rows():
+def category_transaction(operation):
+    message = "ثبت تغییرات انجام نشد. دوباره تلاش کنید."
+
+    def commit(session):
+        # Mutations of different nodes must also conflict when validating the same tree.
+        lock = db.settings.update_one(
+            {"_id": CATEGORY_TREE_ID}, {"$inc": {"revision": 1}}, session=session,
+        )
+        if not lock.matched_count:
+            raise HTTPException(503, message)
+        return operation(session)
+
+    try:
+        with client.start_session() as session:
+            return session.with_transaction(commit)
+    except DuplicateKeyError:
+        raise
+    except PyMongoError as error:
+        logger.exception("Could not apply category changes")
+        raise HTTPException(503, message) from error
+
+
+def _category_rows(session=None):
     return list(
-        db.categories.find({}).sort([("sort_order", 1), ("name", 1), ("id", 1)])
+        db.categories.find({}, session=session).sort([("sort_order", 1), ("name", 1), ("id", 1)])
     )
 
 
@@ -53,7 +79,7 @@ def _category_tree(rows=None, active_only=False, counts=None):
         show = True
         while cursor is not None:
             key = str(cursor["id"])
-            if key in seen or not cursor.get("is_active", True) or cursor.get("catalog_kind") == "legacy":
+            if key in seen or not cursor.get("is_active", True):
                 show = False
                 break
             seen.add(key)
@@ -120,7 +146,7 @@ def _category_branch_active(category_id, rows=None):
     seen = set()
     while cursor is not None:
         key = str(cursor["id"])
-        if key in seen or not cursor.get("is_active", True) or cursor.get("catalog_kind") == "legacy":
+        if key in seen or not cursor.get("is_active", True):
             return False
         seen.add(key)
         parent_id = cursor.get("parent_id")

@@ -8,16 +8,18 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from .config import get_settings
-from .database import db, now
+from .database import ADMIN_ACTIVITY, db, new_admin_activity, now
 from .order_sms import load_otp_pattern_code
 from .schemas import Phone, VerifyOTP, RegisterCustomer, AdminLogin, PasswordLogin
 from .security import (
-    COOKIE,
-    create_session,
-    digest,
+    AUTH_REQUIRED,
+    clear_token_cookies,
+    issue_tokens,
     limit,
     otp_digest,
     password_matches,
+    revoke_tokens,
+    rotate_tokens,
 )
 from .sms import send_pattern
 
@@ -102,6 +104,7 @@ def verify_otp(data: VerifyOTP, request: Request, response: Response):
             "role": "customer",
             "created_at": now(),
             "addresses": [],
+            ADMIN_ACTIVITY: new_admin_activity(),
         }
         try:
             db.users.insert_one(user)
@@ -117,7 +120,7 @@ def verify_otp(data: VerifyOTP, request: Request, response: Response):
         )
         if not user:
             raise HTTPException(403, "حساب غیرفعال است")
-    return create_session(user, response)
+    return issue_tokens(user, response)
 
 
 @router.post("/api/auth/register")
@@ -148,6 +151,7 @@ def register_customer(data: RegisterCustomer, request: Request, response: Respon
         "role": "customer",
         "created_at": now(),
         "addresses": [],
+        ADMIN_ACTIVITY: new_admin_activity(),
     }
     try:
         db.users.insert_one(user)
@@ -156,7 +160,7 @@ def register_customer(data: RegisterCustomer, request: Request, response: Respon
             409,
             "برای این شماره قبلاً حساب ساخته شده است؛ از روش ورود همان حساب استفاده کنید",
         )
-    return create_session(user, response)
+    return issue_tokens(user, response)
 
 
 @router.post("/api/auth/admin")
@@ -203,7 +207,7 @@ def password_login(
         else:
             detail += " این آخرین تلاش مجاز این IP در ساعت جاری بود."
         raise HTTPException(401, detail)
-    return create_session(user, response)
+    return issue_tokens(user, response)
 
 
 @router.post("/api/auth/login")
@@ -213,8 +217,14 @@ def customer_password_login(data: PasswordLogin, request: Request, response: Res
 
 @router.post("/api/auth/logout")
 def logout(request: Request, response: Response):
-    token = request.cookies.get(COOKIE)
-    if token:
-        db.sessions.delete_one({"token_hash": digest(token)})
-    response.delete_cookie(COOKIE, path="/")
+    revoke_tokens(request, response)
+    return {"ok": True}
+
+
+@router.post("/api/auth/refresh", responses={401: {"description": "Invalid refresh token"}})
+def refresh(request: Request, response: Response):
+    if not rotate_tokens(request, response):
+        clear_token_cookies(response)
+        response.status_code = 401
+        return {"detail": AUTH_REQUIRED}
     return {"ok": True}

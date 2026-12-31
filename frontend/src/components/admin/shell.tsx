@@ -11,17 +11,14 @@ import {
 import { AdminInteraction } from '@/components/admin-tools';
 import { Title } from '@/components/admin-widgets';
 import { CredentialsSettings, PasswordLogin } from '@/components/credentials';
-import { IntegrationsPanel } from '@/components/integrations';
 import { useStore } from '@/components/providers';
 import { AdminReviews } from '@/components/reviews';
 import { AdminShipmentReports } from '@/components/shipment-reports';
 import { AdminSupport } from '@/components/support';
-import { StoreLogo } from '@/components/store-logo';
 import { Empty, Loading } from '@/components/ui';
 import { AdminContactMessages } from '@/components/website-admin';
 import {
   BadgePercent,
-  CreditCard,
   ExternalLink,
   File,
   ImageIcon,
@@ -43,40 +40,44 @@ import {
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { money } from '@/lib/types';
 
+import { AdminActivityRefresh, useAdminActivityCounts } from './activity';
 import { AdminOrder } from './order-editor';
+import { AdminPaymentQueue } from './lists/payment-queue';
 import { AdminMusic } from './music';
 import { OrderSmsPanel } from './order-sms';
 import { ProductEditor } from './product-editor';
 import { AdminSettings } from './settings';
 
-const navigationGroups = [
-  { label: 'فروش', links: [
-    { id: '', name: 'نمای کلی', icon: LayoutDashboard },
-    { id: 'orders', name: 'سفارش‌ها', icon: Package },
-    { id: 'products', name: 'محصولات', icon: ShoppingBag },
-    { id: 'categories', name: 'دسته‌بندی‌ها', icon: Tag },
-    { id: 'customers', name: 'مشتریان', icon: Users },
-    { id: 'coupons', name: 'کدهای تخفیف', icon: BadgePercent },
-    { id: 'shipments', name: 'گزارش‌های ارسال', icon: File },
-  ] },
-  { label: 'محتوا و ارتباط', links: [
-    { id: 'support', name: 'پشتیبانی', icon: LifeBuoy },
-    { id: 'reviews', name: 'دیدگاه‌ها', icon: MessageSquare },
-    { id: 'contact-messages', name: 'پیام‌های تماس', icon: Mail },
-    { id: 'media', name: 'کتابخانه رسانه', icon: ImageIcon },
-    { id: 'music', name: 'موزیک فروشگاه', icon: Music },
-  ] },
-  { label: 'تنظیمات', links: [
-    { id: 'settings', name: 'تنظیمات فروشگاه', icon: Settings },
-    { id: 'order-sms', name: 'تنظیمات پیامک', icon: MessageCircle },
-    { id: 'integrations', name: 'درگاه و پیامک', icon: CreditCard },
-    { id: 'account', name: 'اطلاعات ورود', icon: Users },
-  ] },
+const nav = [
+  { id: '', name: 'نمای کلی', icon: LayoutDashboard },
+  { id: 'products', name: 'محصولات', icon: ShoppingBag },
+  { id: 'orders', name: 'سفارش‌ها', icon: Package },
+  { id: 'order-sms', name: 'تنظیمات پیامک', icon: MessageCircle },
+  { id: 'categories', name: 'دسته‌بندی‌ها', icon: Tag },
+  { id: 'support', name: 'پشتیبانی', icon: LifeBuoy },
+  { id: 'reviews', name: 'دیدگاه‌ها', icon: MessageSquare },
+  { id: 'contact-messages', name: 'پیام‌های تماس', icon: Mail },
+  { id: 'customers', name: 'مشتریان', icon: Users },
+  { id: 'coupons', name: 'کدهای تخفیف', icon: BadgePercent },
+  { id: 'media', name: 'کتابخانه رسانه', icon: ImageIcon },
+  { id: 'music', name: 'موزیک فروشگاه', icon: Music },
+  { id: 'shipments', name: 'گزارش‌های ارسال', icon: File },
+  { id: 'settings', name: 'تنظیمات فروشگاه', icon: Settings },
+  { id: 'account', name: 'اطلاعات ورود', icon: Users },
 ];
 
 export function AdminShell({ section }: { section: string[] }) {
-  const { user, authReady, logout, toast } = useStore();
+  const { user, authReady } = useStore();
+  if (!authReady) return <Loading />;
+  if (user?.role !== 'admin') return <AdminLogin />;
+  return <AuthenticatedAdminShell key={user.id} section={section} />;
+}
+
+function AuthenticatedAdminShell({ section }: { section: string[] }) {
+  const { logout, toast } = useStore();
+  const { data: counts, refresh } = useAdminActivityCounts();
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null),
     sidebar = useRef<HTMLElement>(null);
@@ -148,13 +149,12 @@ export function AdminShell({ section }: { section: string[] }) {
       if (menuButton.current?.isConnected) menuButton.current.focus();
     };
   }, [open]);
-  if (!authReady) return <Loading />;
-  if (user?.role !== 'admin') return <AdminLogin />;
   let content: ReactNode;
   if (active === '') content = <Dashboard />;
   else if (active === 'products' && section[1])
     content = <ProductEditor id={section[1]} key={section[1]} />;
   else if (active === 'products') content = <AdminProducts />;
+  else if (active === 'orders' && section[1] === 'payments') content = <AdminPaymentQueue />;
   else if (active === 'orders')
     content = section[1] ? <AdminOrder key={section[1]} id={section[1]} /> : <AdminOrders />;
   else if (active === 'order-sms') content = <OrderSmsPanel />;
@@ -171,7 +171,6 @@ export function AdminShell({ section }: { section: string[] }) {
         <CredentialsSettings />
       </>
     );
-  else if (active === 'integrations') content = <IntegrationsPanel />;
   else if (active === 'shipments') content = <AdminShipmentReports />;
   else if (active === 'support') content = <AdminSupport />;
   else if (active === 'reviews') content = <AdminReviews />;
@@ -195,7 +194,7 @@ export function AdminShell({ section }: { section: string[] }) {
       >
         <div className="admin-logo">
           <Link href="/admin" className="wordmark small" onClick={() => setOpen(false)}>
-            <StoreLogo alt="" placement="header" /> گالری زرین
+            زرین
           </Link>
           <small id="admin-sidebar-title">مدیریت فروشگاه</small>
           <button
@@ -209,23 +208,23 @@ export function AdminShell({ section }: { section: string[] }) {
           </button>
         </div>
         <nav aria-label="بخش‌های مدیریت">
-          {navigationGroups.map(group => (
-            <div className="gold-admin-nav-group" key={group.label}>
-              <div className="gold-admin-nav-heading">{group.label}</div>
-              {group.links.map(item => (
-                <Link
-                  className={active === item.id ? 'active' : ''}
-                  aria-current={active === item.id ? 'page' : undefined}
-                  key={item.id}
-                  href={'/admin' + (item.id ? '/' + item.id : '')}
-                  onClick={() => setOpen(false)}
-                >
-                  <item.icon size={18} strokeWidth={1.5} />
-                  {item.name}
-                </Link>
-              ))}
-            </div>
-          ))}
+          {nav.map((n) => {
+            const count = counts?.[n.id] ?? 0;
+            return (
+              <Link
+                className={active === n.id ? 'active' : ''}
+                aria-current={active === n.id ? 'page' : undefined}
+                aria-label={count > 0 ? `${n.name}، ${money(count)} مورد دیده‌نشده` : undefined}
+                key={n.id}
+                href={'/admin' + (n.id ? '/' + n.id : '')}
+                onClick={() => setOpen(false)}
+              >
+                <n.icon size={18} strokeWidth={1.5} aria-hidden="true" />
+                {n.name}
+                {count > 0 && <span className="admin-nav-count" aria-hidden="true">{money(count)}</span>}
+              </Link>
+            );
+          })}
         </nav>
         <button
           type="button"
@@ -251,17 +250,19 @@ export function AdminShell({ section }: { section: string[] }) {
             >
               {open ? <X size={20} /> : <Menu size={20} />}
             </button>
-            <span>پنل مدیریت گالری زرین</span>
+            <span>مدیریت گالری زرین</span>
           </div>
           <div>
             <Link className="text-link" href="/" target="_blank" rel="noreferrer">
               مشاهده فروشگاه <ExternalLink size={14} />
             </Link>
-            <span className="admin-avatar" aria-hidden="true">{user.name?.trim().slice(0, 1) || 'م'}</span>
+            <span className="admin-avatar" dir="ltr">
+              ز
+            </span>
           </div>
         </header>
         <main id="admin-main-content" tabIndex={-1} className="admin-content">
-          {content}
+          <AdminActivityRefresh.Provider value={refresh}>{content}</AdminActivityRefresh.Provider>
         </main>
       </div>
     </div>

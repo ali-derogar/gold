@@ -5,8 +5,13 @@ import { useAdminQuery } from '@/components/admin-tools';
 import { OrdersTable, Title } from '@/components/admin-widgets';
 import { JalaliDate } from '@/components/jalali-date';
 import { SystemDashboard } from '@/components/admin/system-dashboard';
+import {
+  AdminOrderStatus, AdminStatusBadge, contactStatusLabels, contactStatusTones, orderStatusTones,
+  reviewStatusTones, ticketStatusTones, type AdminStatusTone,
+} from '@/components/admin/status-badge';
 import { ErrorState, Loading, useLoad } from '@/components/ui';
 import { addDays, iranToday } from '@/lib/jalali';
+import { fallbackToPlaceholder } from '@/lib/image-fallback';
 import { date, money, type Order, type Product } from '@/lib/types';
 import {
   ArrowDownLeft, ArrowLeft, ArrowUpRight, BadgePercent, Box, Headset,
@@ -25,7 +30,7 @@ interface DashboardData {
   daily?: DailyPoint[]; top_products?: TopProduct[]; date_from?: string; date_to?: string;
   total?: number; by_status?: CountRow[]; cancellation_rate?: number;
   awaiting_payment?: number; awaiting_fulfillment?: number; recent?: Order[];
-  active_products?: number; stock_units?: number; low_stock_count?: number;
+  active_products?: number; stock_units?: number; options?: number; low_stock_count?: number;
   low_stock?: Product[]; new_customers?: number; repeat_customers?: number;
   paid_customers?: number; top_customers?: CustomerSpend[]; daily_signups?: DailyPoint[];
   tickets_by_status?: CountRow[]; tickets_by_kind?: CountRow[]; unread_contacts?: number;
@@ -52,26 +57,27 @@ export function Dashboard() {
     date_from: firstDay,
     date_to: today,
   });
+  const { rangeError } = state;
   const tab = tabs.find(({ id }) => id === state.values.view)?.id ?? 'overview';
   const period = new URLSearchParams({
     date_from: state.values.date_from || firstDay,
     date_to: state.values.date_to || today,
   }).toString();
-  const overview = useLoad<OverviewStats>(tab === 'overview' ? '/admin/stats?' + period : null);
-  const analyticsPath = tab !== 'overview' && tab !== 'system'
+  const overview = useLoad<OverviewStats>(tab === 'overview' && !rangeError ? '/admin/stats?' + period : null);
+  const analyticsPath = tab !== 'overview' && tab !== 'system' && !rangeError
     ? `/admin/dashboard/${tab}?${period}`
     : null;
   const analytics = useLoad<DashboardData>(analyticsPath);
   const { loading, error, refresh } = tab === 'overview' ? overview : analytics;
   useEffect(() => {
-    if (tab === 'system' || loading) return;
+    if (tab === 'system' || loading || rangeError) return;
     const timer = window.setTimeout(refresh, 60_000);
     return () => window.clearTimeout(timer);
-  }, [tab, loading, refresh]);
+  }, [tab, loading, rangeError, refresh]);
 
   return (
     <>
-      <Title title="مرکز فرمان فروشگاه" subtitle="فروش، سفارش‌ها و وضعیت گالری را در یک نگاه ببینید.">
+      <Title title="مرکز مدیریت گالری" subtitle="نمای یکپارچهٔ فروش، سفارش‌ها، مشتریان و موجودی زیورآلات.">
         <Link className="btn" href="/admin/products/new"><Plus size={16} />محصول جدید</Link>
       </Title>
 
@@ -95,7 +101,8 @@ export function Dashboard() {
         </div>
       </div>}
 
-      {tab === 'system' ? <SystemDashboard /> : (tab === 'overview' ? overview.data : analytics.data) ? <>
+      {tab === 'system' ? <SystemDashboard /> : rangeError ? <p className="error-inline" role="alert">{rangeError}</p>
+        : (tab === 'overview' ? overview.data : analytics.data) ? <>
         {error && <div className="system-stale-banner" role="status">دریافت اطلاعات تازه انجام نشد. آخرین اطلاعات دریافتی نمایش داده می‌شود.<button type="button" className="btn outline small" onClick={refresh} disabled={loading}>تلاش دوباره</button></div>}
         {tab === 'overview' && overview.data && <Overview data={overview.data} period={period} />}
         {tab !== 'overview' && analytics.data && <AnalyticsPanel section={tab} data={analytics.data} period={period} />}
@@ -130,7 +137,7 @@ function Overview({ data, period }: { data: OverviewStats; period: string }) {
       <section className="admin-card">
         <div className="section-head"><h2>موجودی نیازمند بررسی</h2><Link className="text-link" href="/admin/products?active=true&stock=low">همه موارد <ArrowLeft size={14} /></Link></div>
         {data.low_stock.length ? data.low_stock.slice(0, 4).map((product) => <Link key={product.id} className="table-product" href={'/admin/products/' + product.id}>
-          <img src={product.images[0] || '/placeholder.svg'} alt="" /><span>{product.name}<small className="muted">موجودی {money(product.stock ?? 0)} قطعه</small></span>
+          <img src={product.images[0] || '/placeholder.svg'} alt="" onError={fallbackToPlaceholder} /><span>{product.name}<small className="muted">موجودی {money(product.variants.reduce((sum, variant) => sum + variant.stock, 0))} قطعه</small></span>
         </Link>) : <p className="admin-note">موجودی پایین گزارش نشده است.</p>}
       </section>
     </div>
@@ -156,16 +163,31 @@ const labels: Record<string, string> = {
   pending: 'در انتظار پرداخت', starting: 'آغاز پرداخت', verifying: 'در حال بررسی', paid: 'پرداخت‌شده',
   processing: 'در حال آماده‌سازی', shipped: 'ارسال‌شده', delivered: 'تحویل‌شده', cancelled: 'لغوشده', expired: 'منقضی',
   open: 'باز', answered: 'پاسخ‌داده‌شده', closed: 'بسته', question: 'پرسش خرید', order: 'پیگیری سفارش',
-  new: 'جدید', read: 'دیده‌شده', replied: 'پاسخ‌داده‌شده', approved: 'تأییدشده', rejected: 'ردشده',
+  ...contactStatusLabels, approved: 'منتشرشده', rejected: 'ردشده',
 };
 
-function Distribution({ title, rows, orderPeriod, statusLabels = labels }: { title: string; rows?: CountRow[]; orderPeriod?: string; statusLabels?: Record<string, string> }) {
+function Distribution({ title, rows, orderPeriod, statusLabels = labels, tones }: {
+  title: string;
+  rows?: CountRow[];
+  orderPeriod?: string;
+  statusLabels?: Record<string, string>;
+  tones?: Record<string, AdminStatusTone>;
+}) {
   if (!rows?.length) return <section className="admin-card"><h2>{title}</h2><p className="admin-note">داده‌ای برای این بازه ثبت نشده است.</p></section>;
   const max = Math.max(1, ...rows.map((row) => row.count));
-  return <section className="admin-card"><h2>{title}</h2><div className="dashboard-distribution">{rows.map((row) => <div className="dashboard-distribution-row" key={row._id}>
-    <div><span>{statusLabels[row._id] || row._id || 'نامشخص'}</span><strong>{money(row.count)}</strong></div><i><b style={{ width: `${Math.max(2, 100 * row.count / max)}%` }} /></i>
-    {orderPeriod && labels[row._id] && <Link href={`/admin/orders?status=${encodeURIComponent(row._id)}&${orderPeriod}`} aria-label={`مشاهدهٔ ${labels[row._id]}`} />}
-  </div>)}</div></section>;
+  return <section className="admin-card"><h2>{title}</h2><div className="dashboard-distribution">{rows.map((row) => {
+    const label = statusLabels[row._id] || row._id || 'نامشخص';
+    const tone = tones?.[row._id];
+    return <div className="dashboard-distribution-row" key={row._id} data-status-tone={tone}>
+      <div>
+        {orderPeriod ? <AdminOrderStatus status={row._id} label={label} />
+          : tones ? <AdminStatusBadge label={label} tone={tone} /> : <span>{label}</span>}
+        <strong>{money(row.count)}</strong>
+      </div>
+      <i><b style={{ width: `${Math.max(2, 100 * row.count / max)}%` }} /></i>
+      {orderPeriod && tone && <Link href={`/admin/orders?status=${encodeURIComponent(row._id)}&${orderPeriod}`} aria-label={`مشاهدهٔ ${label}`} />}
+    </div>;
+  })}</div></section>;
 }
 
 function AnalyticsPanel({ section, data, period }: { section: Exclude<Tab, 'overview' | 'system'>; data: DashboardData; period: string }) {
@@ -187,7 +209,7 @@ function AnalyticsPanel({ section, data, period }: { section: Exclude<Tab, 'over
       <Metric label="منتظر آماده‌سازی" value={money(data.awaiting_fulfillment || 0)} note="پرداخت‌شده یا در حال پردازش" icon={ShoppingBag} />
       <Metric label="نرخ لغو یا انقضا" value={`${money(data.cancellation_rate || 0)}٪`} note="از کل سفارش‌های بازه" icon={ArrowLeft} />
     </div>
-    <div className="admin-grid"><Distribution title="تفکیک وضعیت سفارش‌ها" rows={data.by_status} orderPeriod={period} />
+    <div className="admin-grid"><Distribution title="تفکیک وضعیت سفارش‌ها" rows={data.by_status} orderPeriod={period} tones={orderStatusTones} />
       <section className="admin-card"><h2>آخرین سفارش‌ها</h2><OrdersTable orders={data.recent || []} href={(path) => path + '?returnTo=' + encodeURIComponent('/admin?view=orders&' + period)} /></section>
     </div>
   </>;
@@ -195,11 +217,12 @@ function AnalyticsPanel({ section, data, period }: { section: Exclude<Tab, 'over
   if (section === 'catalog') return <>
     <div className="stat-grid dashboard-stat-grid">
       <Metric label="محصول فعال" value={money(data.active_products || 0)} note="قابل نمایش در فروشگاه" icon={ShoppingBag} />
-      <Metric label="قطعات موجود" value={money(data.stock_units || 0)} note="مجموع قطعات قابل فروش" icon={Package} />
+      <Metric label="ترکیب سایز و وزن" value={money(data.options || 0)} note="در کاتالوگ فعال" icon={Box} />
+      <Metric label="قطعهٔ موجود" value={money(data.stock_units || 0)} note="موجودی تجمیعی گزینه‌ها" icon={Package} />
       <Metric label="محصول کم‌موجود" value={money(data.low_stock_count || 0)} note="در آستانهٔ تنظیم‌شدهٔ موجودی" icon={ArrowDownLeft} />
     </div>
     <div className="admin-grid"><section className="admin-card"><div className="section-head"><h2>هشدار موجودی</h2><Link className="text-link" href="/admin/products?active=true&stock=low">مدیریت محصولات <ArrowLeft size={14} /></Link></div>
-      {data.low_stock?.length ? data.low_stock.slice(0, 10).map((product) => <Link key={product.id} className="table-product" href={`/admin/products/${product.id}`}><img src={product.images[0] || '/placeholder.svg'} alt="" /><span>{product.name}<small>موجودی {money(product.stock ?? 0)} قطعه</small></span></Link>) : <p className="admin-note">هشدار کمبود موجودی ندارید.</p>}
+      {data.low_stock?.length ? data.low_stock.slice(0, 10).map((product) => <Link key={product.id} className="table-product" href={`/admin/products/${product.id}`}><img src={product.images[0] || '/placeholder.svg'} alt="" onError={fallbackToPlaceholder} /><span>{product.name}<small>موجودی {money(product.variants.reduce((sum, variant) => sum + variant.stock, 0))} قطعه</small></span></Link>) : <p className="admin-note">هشدار کمبود موجودی ندارید.</p>}
     </section><ProductsTable title="محصولات پرفروش بازه" rows={data.top_products} /></div>
   </>;
 
@@ -219,12 +242,12 @@ function AnalyticsPanel({ section, data, period }: { section: Exclude<Tab, 'over
   if (section === 'support') return <>
     <div className="stat-grid dashboard-stat-grid">
       <Metric label="درخواست باز و پاسخ‌داده‌نشده" value={money((data.tickets_by_status || []).filter((row) => row._id === 'open').reduce((sum, row) => sum + row.count, 0))} note="درخواست‌های پشتیبانی" icon={Headset} />
-      <Metric label="پیام تماس جدید" value={money(data.unread_contacts || 0)} note="در صف بررسی" icon={ArrowDownLeft} />
+      <Metric label="پیام تماس در انتظار پیگیری" value={money(data.unread_contacts || 0)} note="درخواست‌های فرم تماس" icon={ArrowDownLeft} />
       <Metric label="دیدگاه منتظر بررسی" value={money(data.pending_reviews || 0)} note="نیازمند تأیید مدیر" icon={Star} />
       <Metric label="کل درخواست‌های بازه" value={money((data.tickets_by_status || []).reduce((sum, row) => sum + row.count, 0))} note="راهنمایی خرید و پیگیری سفارش" icon={Package} />
     </div>
-    <div className="admin-grid"><Distribution title="وضعیت درخواست‌ها" rows={data.tickets_by_status} /><Distribution title="نوع درخواست‌ها" rows={data.tickets_by_kind} /></div>
-    <div className="admin-grid"><Distribution title="وضعیت پیام‌های تماس" rows={data.contacts_by_status} /><Distribution title="وضعیت دیدگاه‌ها" rows={data.reviews_by_status} statusLabels={{ ...labels, pending: 'در انتظار بررسی' }} /></div>
+    <div className="admin-grid"><Distribution title="وضعیت درخواست‌ها" rows={data.tickets_by_status} tones={ticketStatusTones} /><Distribution title="نوع درخواست‌ها" rows={data.tickets_by_kind} /></div>
+    <div className="admin-grid"><Distribution title="وضعیت پیام‌های تماس" rows={data.contacts_by_status} tones={contactStatusTones} /><Distribution title="وضعیت دیدگاه‌ها" rows={data.reviews_by_status} tones={reviewStatusTones} statusLabels={{ ...labels, pending: 'در انتظار بررسی' }} /></div>
     <section className="admin-card dashboard-shortcuts"><Link className="btn outline" href="/admin/support">مدیریت پشتیبانی</Link><Link className="btn outline" href="/admin/contact-messages">پیام‌های تماس</Link><Link className="btn outline" href="/admin/reviews">مدیریت دیدگاه‌ها</Link></section>
   </>;
 
@@ -246,6 +269,6 @@ function AnalyticsPanel({ section, data, period }: { section: Exclude<Tab, 'over
 
 function ProductsTable({ title, rows }: { title: string; rows?: TopProduct[] }) {
   return <section className="admin-card"><h2>{title}</h2>{rows?.length ? <div className="dashboard-product-list">{rows.map((product) => <div className="dashboard-product-row" key={product._id}>
-    <img src={product.image || '/placeholder.svg'} alt="" /><span>{product.name}<small>{money(product.units)} عدد فروخته‌شده</small></span><strong>{money(product.revenue)} تومان</strong>
+    <img src={product.image || '/placeholder.svg'} alt="" onError={fallbackToPlaceholder} /><span>{product.name}<small>{money(product.units)} عدد فروخته‌شده</small></span><strong>{money(product.revenue)} تومان</strong>
   </div>)}</div> : <p className="admin-note">فروش محصولی در این بازه ثبت نشده است.</p>}</section>;
 }

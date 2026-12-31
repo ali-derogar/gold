@@ -1,9 +1,9 @@
-"""Non-secret integration status for the administrator and deployment check."""
+"""Non-secret integration status for deployment checks."""
 def integration_status(config, otp_pattern_code: str | None):
     payment_live = config.payment_provider == 'zarinpal' and bool(config.zarinpal_merchant_id) and not config.zarinpal_sandbox
     sms_configured = bool(otp_pattern_code) and all(value.strip() for value in [config.farazsms_api_key, config.farazsms_line_number, config.farazsms_otp_variable])
     sms_live = config.sms_provider == 'farazsms' and sms_configured
-    https = config.app_origin.startswith('https://') and config.api_public_url.startswith('https://')
+    https = all(origin.startswith('https://') for origin in config.allowed_origins) and config.api_public_url.startswith('https://')
     return {
         'environment': config.app_env,
         'payment': {'provider': config.payment_provider, 'configured': bool(config.zarinpal_merchant_id), 'sandbox': config.zarinpal_sandbox if config.payment_provider == 'zarinpal' else True,

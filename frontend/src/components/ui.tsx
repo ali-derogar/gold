@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState, type ReactNode, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, ChevronLeft, ChevronRight, LoaderCircle, RefreshCw, ShoppingBag } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -13,18 +13,27 @@ export function Pagination({ page, pages, total, onChange }: { page: number; pag
 export function useLoad<T>(path: string | null, initial?: T) {
   const [state, setState] = useState<{ path: string | null; data: T | undefined; error: string; loading: boolean }>({ path, data: initial, error: '', loading: !initial });
   const [revision, setRevision] = useState(0);
+  const pending = useRef<{ path: string; controller: AbortController } | null>(null);
   useEffect(() => {
     if (!path) { setState({ path, data: undefined, error: '', loading: false }); return; }
-    let active = true;
     const controller = new AbortController();
+    const request = { path, controller };
+    pending.current = request;
+    const { signal } = controller;
     setState(old => old.path === path && old.data !== undefined
       ? { ...old, loading: true }
       : { path, data: undefined, error: '', loading: true });
-    api<T>(path, { signal: controller.signal }).then(data => { if (active) setState({ path, data, error: '', loading: false }); }).catch(e => { if (active) setState(old => ({ ...old, error: e.message, loading: false })); });
-    return () => { active = false; controller.abort(); };
+    api<T>(path, { signal })
+      .then(data => { if (!signal.aborted) setState({ path, data, error: '', loading: false }); })
+      .catch(e => { if (!signal.aborted) setState(old => ({ ...old, error: e.message, loading: false })); })
+      .finally(() => { if (pending.current === request) pending.current = null; });
+    return () => controller.abort();
   }, [path, revision]);
   const refresh = useCallback(() => setRevision(n => n + 1), []);
-  const setData = useCallback((value: SetStateAction<T | undefined>) => setState(old => old.path !== path ? old : ({ path, data: typeof value === 'function' ? (value as (old: T | undefined) => T | undefined)(old.data) : value, error: '', loading: false })), [path]);
+  const setData = useCallback((value: SetStateAction<T | undefined>) => {
+    if (pending.current?.path === path) pending.current.controller.abort();
+    setState(old => old.path !== path ? old : ({ path, data: typeof value === 'function' ? (value as (old: T | undefined) => T | undefined)(old.data) : value, error: '', loading: false }));
+  }, [path]);
   return { data: state.path === path ? state.data : undefined, error: state.path === path ? state.error : '', loading: !!path && (state.path !== path || state.loading), refresh, setData };
 }
 export function Loading({ label = 'در حال دریافت اطلاعات…' }: { label?: string }) { return <div className="loading" role="status"><LoaderCircle className="spin" size={24} /><span>{label}</span></div>; }

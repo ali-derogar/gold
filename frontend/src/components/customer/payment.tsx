@@ -59,12 +59,16 @@ export function DevelopmentPayment({ id }: { id: string }) {
 
   return (
     <main className="container page-content payment-page">
+      <div className="payment-page-index">
+        <span className="eyebrow">ZARRIN / SECURE CHECKOUT</span>
+        <span dir="ltr">DEMO GATEWAY / 01</span>
+      </div>
       <div className="panel payment-card">
         <div className="payment-card-seal">
           <ShieldCheck size={35} strokeWidth={1.2} />
         </div>
-
-        <h1 className="payment-title">پرداخت آزمایشی گالری زرین</h1>
+        <span className="eyebrow">DEVELOPMENT PAYMENT</span>
+        <h1 className="payment-title">پرداخت آزمایشی zarrin</h1>
         <div className="notice">این صفحه فقط برای آزمایش است؛ پولی از حساب شما کسر نمی‌شود.</div>
         <div className="payment-order-summary">
           <div className="summary-row">

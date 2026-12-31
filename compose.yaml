@@ -1,25 +1,32 @@
 name: zarrin
 services:
   mongo:
-    image: ${DOCKER_MIRROR:-docker.abrha.net}/library/mongo:7
+    image: ${DOCKER_MIRROR:-docker.abrha.net}/library/mongo:7.0.50
     restart: unless-stopped
     command: [mongod, --replSet, rs0, --bind_ip_all, --port, '27028']
-    ports: ['127.0.0.1:${MONGO_PORT:-27029}:27028']
+    ports: ['127.0.0.1:27028:27028']
     volumes: [mongo-data:/data/db]
+    networks: [storage]
     healthcheck:
       test: [CMD-SHELL, "mongosh --port 27028 --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"localhost:27028\"}] }).ok }' | grep 1"]
       interval: 5s
       timeout: 5s
       retries: 20
   minio:
-    image: ${DOCKER_MIRROR:-docker.abrha.net}/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.minio
+      args:
+        DOCKER_MIRROR: ${DOCKER_MIRROR:-docker.abrha.net}
+        GOPROXY: "${GOPROXY:-https://mirror-go.runflare.com|https://proxy.golang.org,direct}"
     restart: unless-stopped
     command: server /data --console-address ':9001'
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?Run scripts/setup.py}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?Run scripts/setup.py}
-    ports: ['127.0.0.1:${MINIO_PORT:-9025}:9000', '127.0.0.1:${MINIO_CONSOLE_PORT:-9026}:9001']
+    ports: ['127.0.0.1:9015:9000', '127.0.0.1:9016:9001']
     volumes: [minio-data:/data]
+    networks: [storage]
     healthcheck:
       test: [CMD, curl, -f, http://localhost:9000/minio/health/live]
       interval: 10s
@@ -34,19 +41,23 @@ services:
         PYPI_INDEX_URL: ${PYPI_INDEX_URL:-https://mirror-pypi.runflare.com/simple}
     env_file: .env
     environment:
+      APP_ORIGIN: ${APP_ORIGIN-http://localhost:${WEB_PORT:-3000}}
+      API_PUBLIC_URL: ${API_PUBLIC_URL-http://localhost:${WEB_PORT:-3000}}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
       MONGO_URI: mongodb://mongo:27028/?replicaSet=rs0&directConnection=true
       MINIO_ENDPOINT: minio:9000
       MONITOR_DB: /var/lib/zarrin-monitor/metrics.sqlite3
       MONITOR_WEB_URL: http://web:3000
     volumes:
       - monitor-data:/var/lib/zarrin-monitor:ro
+    networks: [default, storage]
     restart: unless-stopped
     depends_on:
       mongo:
         condition: service_healthy
       minio:
         condition: service_healthy
-    ports: ['127.0.0.1:${API_PORT:-8101}:8000']
+    ports: ['127.0.0.1:8000:8000']
     healthcheck:
       test: [CMD, python, -c, "import json, urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4))['status'] == 'ok'"]
       interval: 10s
@@ -63,8 +74,9 @@ services:
       MONITOR_PROJECT: ${COMPOSE_PROJECT_NAME:-zarrin}
     volumes:
       - ./backend/system_sampler.py:/opt/zarrin/system_sampler.py:ro
-      - /:/host-root:ro
-      - /proc:/host-proc:ro
+      - /proc/stat:/host-proc/stat:ro
+      - /proc/meminfo:/host-proc/meminfo:ro
+      - /proc/1/net/dev:/host-proc/1/net/dev:ro
       - type: bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
@@ -90,12 +102,12 @@ services:
         API_INTERNAL_URL: http://api:8000
     environment:
       API_INTERNAL_URL: http://api:8000
-      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3100}
+      APP_ORIGIN: ${APP_ORIGIN-http://localhost:${WEB_PORT:-3000}}
     restart: unless-stopped
     depends_on:
       api:
         condition: service_healthy
-    ports: ['127.0.0.1:${WEB_PORT:-3100}:3000']
+    ports: ['${WEB_BIND_HOST:-127.0.0.1}:${WEB_PORT:-3000}:3000', '127.0.0.1:5173:3000']
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3000').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
       interval: 15s
@@ -106,3 +118,5 @@ volumes:
   mongo-data:
   minio-data:
   monitor-data:
+networks:
+  storage:

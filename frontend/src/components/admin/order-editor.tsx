@@ -1,38 +1,53 @@
 'use client';
 import { LineContents } from '@/components/pack-contents';
 import { CopyButton, useAdminReturn } from '@/components/admin-tools';
-import { Status, Title } from '@/components/admin-widgets';
+import { Title } from '@/components/admin-widgets';
 import { useStore } from '@/components/providers';
 import { ErrorState, Loading, useLoad } from '@/components/ui';
-import { api } from '@/lib/api';
-import { cartLineKey, orderItemImage } from '@/lib/cart';
+import { api, ApiError } from '@/lib/api';
+import { orderLineKey } from '@/lib/cart';
+import { fallbackToPlaceholder } from '@/lib/image-fallback';
 import type { Order } from '@/lib/types';
 import { date, money, statuses } from '@/lib/types';
 import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useMarkAdminActivityOnView, type AdminActivityItem } from './activity';
+import { PaymentReviewStatus, RecheckOrderPayment } from './payment-review';
+import { AdminOrderStatus } from './status-badge';
+
+const nextStatus: Record<string, string> = {
+  pending: 'cancelled',
+  paid: 'processing',
+  processing: 'shipped',
+  shipped: 'delivered',
+};
 
 export function AdminOrder({ id }: { id: string }) {
-  const returnTo = useAdminReturn('/admin/orders', '/admin');
-  const { data, loading, error, refresh } = useLoad<Order>('/admin/orders/' + id);
+  const returnTo = useAdminReturn('/admin/orders', '/admin', '/admin/orders/payments');
+  const { data, loading, error, refresh, setData } = useLoad<Order & AdminActivityItem>('/admin/orders/' + id);
+  useMarkAdminActivityOnView('orders', error ? undefined : data);
   const [saveError, setSaveError] = useState('');
   const [next, setNext] = useState(''),
     [tracking, setTracking] = useState(''),
     [busy, setBusy] = useState(false),
     { toast } = useStore();
+  const form = useRef<HTMLFormElement>(null);
+  const allowed = data ? nextStatus[data.status] : undefined;
+  const selected = next === allowed ? next : '';
   useEffect(() => {
     setNext('');
     setTracking('');
   }, [id]);
-  if (loading) return <Loading />;
+  useEffect(() => {
+    if (!data || !next || next === allowed) return;
+    setNext('');
+    setTracking('');
+    form.current?.dispatchEvent(new Event('admin:saved', { bubbles: true }));
+  }, [data, next, allowed]);
+  if (loading && !data) return <Loading />;
   const order = data;
   if (error || !order) return <ErrorState message={error || 'سفارش پیدا نشد'} retry={refresh} />;
-  const allowed: Record<string, string[]> = {
-    pending: ['cancelled'],
-    paid: ['processing'],
-    processing: ['shipped'],
-    shipped: ['delivered'],
-  };
   return (
     <>
       <Title title={'سفارش ' + order.number} subtitle={date(order.created_at)}>
@@ -40,6 +55,7 @@ export function AdminOrder({ id }: { id: string }) {
           بازگشت <ArrowLeft size={15} />
         </Link>
       </Title>
+      {saveError && <p className="error-inline" role="alert">{saveError}</p>}
       <div className="admin-order-copy">
         <span dir="ltr">{order.number}</span>
         <CopyButton value={order.number} label="کپی شماره سفارش" />
@@ -49,7 +65,7 @@ export function AdminOrder({ id }: { id: string }) {
           <div className="admin-card">
             <div className="section-head">
               <h2 style={{ margin: 0 }}>اقلام سفارش</h2>
-              <Status status={order.status} />
+              <AdminOrderStatus status={order.status} />
             </div>
             <div
               className="table-wrap"
@@ -67,10 +83,10 @@ export function AdminOrder({ id }: { id: string }) {
                 </thead>
                 <tbody>
                   {order.items.map((l) => (
-                    <tr key={cartLineKey(l)}>
+                    <tr key={orderLineKey(l)}>
                       <td>
                         <div className="table-product">
-                          <img src={orderItemImage(l)} alt="" />
+                          <img src={l.image || '/placeholder.svg'} alt="" onError={fallbackToPlaceholder} />
                           <span>{l.name}</span>
                         </div>
                       </td>
@@ -128,49 +144,51 @@ export function AdminOrder({ id }: { id: string }) {
             {order.payment?.ref_id && (
               <p className="admin-note">شماره پیگیری: {order.payment.ref_id}</p>
             )}
+            {order.payment_review && <>
+              <PaymentReviewStatus review={order.payment_review} />
+              {order.payment_review.can_recheck && <RecheckOrderPayment orderId={order.id} retryAt={order.payment_review.retry_at} onChecked={refresh} />}
+            </>}
           </div>
-          {allowed[order.status] && (
+          {allowed && (
             <form
+              ref={form}
               className="admin-card form-stack"
               onSubmit={async (e) => {
                 e.preventDefault();
                 const submittedForm = e.currentTarget;
-                if (busy) return;
+                if (busy || loading || !selected) return;
                 setBusy(true);
                 setSaveError('');
                 try {
-                  await api('/admin/orders/' + id, {
+                  const saved = await api<Order>('/admin/orders/' + id, {
                     method: 'PATCH',
                     body: JSON.stringify({
-                      status: next,
-                      ...(next === 'shipped' ? { tracking_code: tracking } : {}),
+                      status: selected,
+                      ...(selected === 'shipped' ? { tracking_code: tracking } : {}),
                     }),
                   });
-                  refresh();
+                  setData(saved);
                   setNext('');
                   submittedForm.dispatchEvent(new Event('admin:saved', { bubbles: true }));
                   toast('وضعیت سفارش تغییر کرد');
                 } catch (e) {
                   setSaveError((e as Error).message);
+                  if (e instanceof ApiError && e.status === 409) refresh();
                 } finally {
                   setBusy(false);
                 }
               }}
             >
-              <fieldset className="admin-form-fields" disabled={busy}>
+              <fieldset className="admin-form-fields" disabled={busy || loading}>
                 <h2 style={{ margin: 0 }}>به‌روزرسانی وضعیت</h2>
                 <label>
                   وضعیت جدید
-                  <select value={next} onChange={(e) => setNext(e.target.value)} required>
+                  <select value={selected} onChange={(e) => { setNext(e.target.value); setSaveError(''); }} required>
                     <option value="">انتخاب کنید</option>
-                    {allowed[order.status].map((s) => (
-                      <option key={s} value={s}>
-                        {statuses[s]}
-                      </option>
-                    ))}
+                    <option value={allowed}>{statuses[allowed]}</option>
                   </select>
                 </label>
-                {next === 'shipped' && (
+                {selected === 'shipped' && (
                   <label>
                     کد مرسوله
                     <input
@@ -182,10 +200,7 @@ export function AdminOrder({ id }: { id: string }) {
                     />
                   </label>
                 )}
-                <p className="error-inline" role="alert" hidden={!saveError}>
-                  {saveError}
-                </p>
-                <button className="btn" disabled={busy || !next}>
+                <button className="btn" disabled={busy || loading || !selected}>
                   {busy ? 'در حال ذخیره…' : 'ذخیره وضعیت'}
                 </button>
               </fieldset>

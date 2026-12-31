@@ -90,16 +90,20 @@ export function Account() {
       <Breadcrumb current="حساب کاربری" />
       <header className="page-heading store-page-heading account-masthead">
         <div>
-          
+          <span className="eyebrow">YOUR ZARRIN / ACCOUNT</span>
           <h1>{user.name ? `${user.name}، خوش اومدی` : 'حساب کاربری من'}</h1>
           <p>سفارش‌ها، آدرس‌ها و انتخاب‌هایت، همه یک‌جا.</p>
         </div>
-        
+        <span className="page-heading-stamp" dir="ltr">
+          ZARRIN
+          <br />
+          MEMBER
+        </span>
       </header>
       <div className="account-layout">
         <aside className="account-menu">
           <div className="account-identity">
-            <strong>{user.name || 'همراه گالری زرین'}</strong>
+            <strong>{user.name || 'همراه zarrin'}</strong>
             <small dir="ltr">{user.phone}</small>
           </div>
           <button

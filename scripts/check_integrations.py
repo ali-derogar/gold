@@ -2,17 +2,25 @@
 
 Use --require-live in deployment checks after filling the production settings.
 """
+import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
-from pymongo.errors import PyMongoError
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.config import get_settings
-from backend.readiness import integration_status
-
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--require-live', action='store_true', help='Exit with an error if the production integrations are incomplete.')
+    args = parser.parse_args()
+
+    from pymongo.errors import PyMongoError
+
+    root = Path(__file__).resolve().parents[1]
+    os.chdir(root)
+    sys.path.insert(0, str(root))
+    from backend.config import get_settings
+    from backend.readiness import integration_status
+
     try:
         config = get_settings()
         from backend.order_sms import load_otp_pattern_code
@@ -26,5 +34,5 @@ if __name__ == '__main__':
         print('Could not read SMS settings from MongoDB. Check the database connection.')
         raise SystemExit(1)
     print(json.dumps(status, ensure_ascii=False, indent=2))
-    if '--require-live' in sys.argv and not status['ready_for_live']:
+    if args.require_live and not status['ready_for_live']:
         raise SystemExit(1)

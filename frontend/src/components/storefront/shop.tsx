@@ -1,82 +1,86 @@
-import { ArrowLeft, ArrowRight, Search, X } from 'lucide-react';
+'use client';
+import { MoneyInput } from '@/components/money-input';
+import { Breadcrumb, Empty, ErrorState, useLoad } from '@/components/ui';
+import { catalogueQuery } from '@/lib/catalogue-query';
+import type { Category, PageData } from '@/lib/types';
+import { categoryLabel, digits, flattenCategories, money } from '@/lib/types';
+import { ArrowLeft, ArrowUpLeft, Search, SlidersHorizontal, X } from 'lucide-react';
 import Link from 'next/link';
-import { Breadcrumb } from '@/components/ui';
-import { categoryLabel, flattenCategories, money, type Category, type PageData } from '@/lib/types';
-import { FilterPanel, QuickSort } from './filter-panel';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useState, useTransition, type FormEvent } from 'react';
 import { ProductCard } from './product-card';
 
-export function Shop({ categories, data, karats, filters }: {
-  categories: Category[]; data: PageData | null; karats: number[]; filters: Record<string, string>;
-}) {
-  const title = categoryLabel(categories, filters.category).split(' / ').at(-1) || (filters.sale ? 'پیشنهادهای گالری' : 'زیورآلات طلا');
-  const resultLink = (changes: Record<string, string>) => {
-    const params = new URLSearchParams({ ...filters, ...changes });
-    for (const [key, value] of [...params]) if (!value) params.delete(key);
-    return params.size ? `/shop?${params}` : '/shop';
-  };
-  const filterTags = [
-    ['q', filters.q && `جست‌وجو «${filters.q}»`],
-    ['karat', filters.karat && `${money(Number(filters.karat))} عیار`],
-    ['min_price', filters.min_price && `از ${money(Number(filters.min_price))} تومان`],
-    ['max_price', filters.max_price && `تا ${money(Number(filters.max_price))} تومان`],
-    ['in_stock', filters.in_stock === 'true' && 'فقط موجودها'],
-    ['sale', filters.sale === 'true' && 'دارای تخفیف'],
-  ] as const;
-  const activeTags = filterTags.filter(([, label]) => Boolean(label));
-  const categoryRows = flattenCategories(categories);
+type Facets = { karats: number[]; sizes: string[]; weights_mg: number[] };
+const integer = (value: string | null) => digits(value || '').replace(/\D/g, '').slice(0, 10);
+const decimal = (value: string | null) => digits(value || '').replace(/[^0-9.]/g, '').slice(0, 9);
 
-  return <main className="container page-content gold-shop">
+export function Shop({ categories, serverProducts }: { categories: Category[]; serverProducts?: PageData }) {
+  const params = useSearchParams(), router = useRouter(), queryString = catalogueQuery(params);
+  const category = params.get('category') || '', q = params.get('q') || '';
+  const [search, setSearch] = useState(q), [filterOpen, setFilterOpen] = useState(false), [pending, startTransition] = useTransition();
+  const [categoryDraft, setCategoryDraft] = useState(category), [size, setSize] = useState(params.get('size') || ''), [karat, setKarat] = useState(params.get('karat') || '');
+  const [min, setMin] = useState(integer(params.get('min_price'))), [max, setMax] = useState(integer(params.get('max_price')));
+  const [weightMin, setWeightMin] = useState(decimal(params.get('weight_min_mg') ? String(Number(params.get('weight_min_mg')) / 1000) : null));
+  const [weightMax, setWeightMax] = useState(decimal(params.get('weight_max_mg') ? String(Number(params.get('weight_max_mg')) / 1000) : null));
+  const [inStock, setInStock] = useState(params.get('in_stock') === 'true'), [sale, setSale] = useState(params.get('sale') === 'true');
+  const [filterError, setFilterError] = useState('');
+  const facets = useLoad<Facets>('/catalogue/filters');
+  const results = useLoad<PageData>(serverProducts ? null : '/products?' + queryString);
+  const data = serverProducts ?? results.data;
+  const allCategories = flattenCategories(categories), selected = allCategories.find(item => item.id === category);
+  const selectedParent = selected?.parent_id ? allCategories.find(item => item.id === selected.parent_id) : undefined;
+  const visibleCategories = selected?.children?.length ? selected.children : selectedParent?.children || categories;
+  const title = q ? `نتایج «${q}»` : sale ? 'پیشنهادهای ویژه' : selected?.name || 'زیورآلات';
+  const update = (values: Record<string, string>) => {
+    const next = new URLSearchParams(queryString);
+    Object.entries(values).forEach(([key, value]) => value ? next.set(key, value) : next.delete(key));
+    if (!('page' in values)) next.delete('page');
+    startTransition(() => router.push('/shop' + (next.size ? '?' + next.toString() : '')));
+  };
+  const syncDraft = () => {
+    setCategoryDraft(category); setSize(params.get('size') || ''); setKarat(params.get('karat') || '');
+    setMin(integer(params.get('min_price'))); setMax(integer(params.get('max_price')));
+    setWeightMin(decimal(params.get('weight_min_mg') ? String(Number(params.get('weight_min_mg')) / 1000) : null));
+    setWeightMax(decimal(params.get('weight_max_mg') ? String(Number(params.get('weight_max_mg')) / 1000) : null));
+    setInStock(params.get('in_stock') === 'true'); setSale(params.get('sale') === 'true'); setFilterError('');
+  };
+  useEffect(() => { syncDraft(); setSearch(params.get('q') || ''); setFilterOpen(false); }, [queryString]);
+  const apply = (event: FormEvent) => {
+    event.preventDefault();
+    const minWeightMg = weightMin ? Math.round(Number(weightMin) * 1000) : 0, maxWeightMg = weightMax ? Math.round(Number(weightMax) * 1000) : 0;
+    if (min && max && Number(min) > Number(max)) return setFilterError('حداقل قیمت نباید بیشتر از حداکثر باشد');
+    if (minWeightMg && maxWeightMg && minWeightMg > maxWeightMg) return setFilterError('حداقل وزن نباید بیشتر از حداکثر باشد');
+    setFilterError('');
+    update({ category: categoryDraft, size, karat, min_price: min, max_price: max, weight_min_mg: minWeightMg ? String(minWeightMg) : '', weight_max_mg: maxWeightMg ? String(maxWeightMg) : '', in_stock: inStock ? 'true' : '', sale: sale ? 'true' : '' });
+  };
+  const clear = () => { setSearch(''); update({ q: '', category: '', size: '', karat: '', min_price: '', max_price: '', weight_min_mg: '', weight_max_mg: '', in_stock: '', sale: '', featured: '' }); };
+  const chips: { key: string; label: string; clear: Record<string, string> }[] = [
+    ...(q ? [{ key: 'q', label: q, clear: { q: '' } }] : []),
+    ...(category ? [{ key: 'category', label: categoryLabel(categories, category), clear: { category: '' } }] : []),
+    ...(params.get('size') ? [{ key: 'size', label: `سایز ${params.get('size')}`, clear: { size: '' } }] : []),
+    ...(params.get('karat') ? [{ key: 'karat', label: `${params.get('karat')} عیار`, clear: { karat: '' } }] : []),
+    ...(params.get('in_stock') === 'true' ? [{ key: 'stock', label: 'موجود', clear: { in_stock: '' } }] : []),
+    ...(params.get('sale') === 'true' ? [{ key: 'sale', label: 'تخفیف‌دار', clear: { sale: '' } }] : []),
+  ];
+  return <main className="container catalogue jewelry-catalogue">
     <Breadcrumb current={title} />
-    <header className="gold-catalogue-heading">
-      <h1>{title}</h1>
-      {data && <p>{money(data.total)} مدل</p>}
-    </header>
-    <nav className="gold-category-links" aria-label="دسته‌بندی زیورآلات">
-      <Link href={resultLink({ category: '', page: '' })} aria-current={!filters.category ? 'page' : undefined}>همه</Link>
-      {categories.map(category => <Link key={category.id} href={resultLink({ category: category.id, page: '' })} aria-current={filters.category === category.id ? 'page' : undefined}>{category.name}</Link>)}
-    </nav>
-    <div className="gold-catalogue-tools">
-      <form action="/shop" className="gold-catalogue-search" role="search" aria-label="جست‌وجوی زیورآلات">
-        {Object.entries(filters).map(([name, value]) => name !== 'q' && name !== 'page' ? <input key={name} type="hidden" name={name} value={value} /> : null)}
-        <input aria-label="نام یا کد کالا" name="q" type="search" defaultValue={filters.q} placeholder="نام یا کد کالا" maxLength={100} />
-        <button type="submit" aria-label="جست‌وجو"><Search size={19} /></button>
-      </form>
-      <QuickSort filters={filters} />
-      <FilterPanel count={activeTags.filter(([key]) => key !== 'q').length}>
-        <form action="/shop" className="gold-shop-filters" aria-label="فیلتر محصولات">
-          {filters.q && <input type="hidden" name="q" value={filters.q} />}
-          {filters.sort && <input type="hidden" name="sort" value={filters.sort} />}
-          <label>دسته‌بندی<select name="category" defaultValue={filters.category ?? ''}>
-            <option value="">همهٔ دسته‌ها</option>
-            {categoryRows.map(category => <option key={category.id} value={category.id}>{categoryLabel(categories, category.id)}</option>)}
-          </select></label>
-          <label>عیار<select name="karat" defaultValue={filters.karat ?? ''}>
-            <option value="">همهٔ عیارها</option>
-            {karats.map(karat => <option key={karat} value={karat}>{money(karat)} عیار</option>)}
-          </select></label>
-          <label>از قیمت (تومان)<input name="min_price" inputMode="numeric" defaultValue={filters.min_price} /></label>
-          <label>تا قیمت (تومان)<input name="max_price" inputMode="numeric" defaultValue={filters.max_price} /></label>
-          <div className="gold-filter-checks">
-            <label className="inline-check"><input name="in_stock" type="checkbox" value="true" defaultChecked={filters.in_stock === 'true'} /> فقط موجودها</label>
-            <label className="inline-check"><input name="sale" type="checkbox" value="true" defaultChecked={filters.sale === 'true'} /> دارای تخفیف</label>
-          </div>
-          <button className="btn" type="submit">مشاهدهٔ نتایج <ArrowLeft size={17} /></button>
-        </form>
-      </FilterPanel>
-    </div>
-    {activeTags.length > 0 && <nav className="gold-active-filters" aria-label="فیلترهای فعال">
-      {activeTags.map(([key, label]) => <Link key={key} aria-label={`حذف فیلتر ${label}`} href={resultLink({ [key]: '', page: '' })}>{label} <X size={15} /></Link>)}
-      <Link className="gold-text-link" href={resultLink({ ...Object.fromEntries(filterTags.map(([key]) => [key, ''])), page: '' })}>پاک کردن فیلترها</Link>
-    </nav>}
-    <section className="gold-catalogue-results" aria-label="نتایج کاتالوگ">
-      {data === null ? <div className="empty-state" role="alert"><h2>دریافت محصولات انجام نشد</h2><p>بازهٔ قیمت و اتصال را بررسی کنید.</p><Link href="/shop" className="btn">بازگشت به کاتالوگ</Link></div>
-        : !data.items.length ? <div className="empty-state"><h2>محصولی پیدا نشد</h2><p>عبارت جست‌وجو یا فیلترها را تغییر دهید.</p><Link href="/shop" className="btn outline">همهٔ زیورآلات</Link></div>
-          : <div className="gold-products-grid">{data.items.map(product => <ProductCard key={product.id} p={product} />)}</div>}
-      {data && data.pages > 1 && <nav className="gold-pagination" aria-label="صفحات کاتالوگ">
-        {data.page > 1 && <Link href={resultLink({ page: String(data.page - 1) })}><ArrowRight size={16} /> قبلی</Link>}
-        <span>صفحهٔ {money(data.page)} از {money(data.pages)}</span>
-        {data.page < data.pages && <Link href={resultLink({ page: String(data.page + 1) })}>بعدی <ArrowLeft size={16} /></Link>}
-      </nav>}
+    <header className="jewelry-catalogue-heading"><div><span className="eyebrow">گالری زرین · کاتالوگ</span><h1>{title}</h1><p>هر قطعه را با سایز، وزن و قیمت نهایی همان گزینه انتخاب کنید.</p></div><form className="jewelry-search" role="search" onSubmit={event => { event.preventDefault(); update({ q: search.trim() }); }}><Search size={18} /><input aria-label="جستجو در محصولات" placeholder="نام یا کد محصول" value={search} onChange={event => setSearch(event.target.value)} /><button type="submit" aria-label="جستجو"><ArrowUpLeft size={20} /></button></form></header>
+    <nav className="jewelry-category-nav" aria-label="دسته‌بندی زیورآلات"><Link className={!category ? 'active' : ''} href="/shop">همه</Link>{visibleCategories.map(item => <Link className={category === item.id ? 'active' : ''} key={item.id} href={`/shop?category=${encodeURIComponent(item.id)}`}>{item.name}</Link>)}</nav>
+    <section className={`jewelry-filter-panel${filterOpen ? ' open' : ''}`} aria-label="فیلتر محصولات"><div className="jewelry-filter-head"><div><SlidersHorizontal size={18} /><strong>فیلتر دقیق</strong></div><button type="button" className="jewelry-filter-toggle" onClick={() => { if (!filterOpen) syncDraft(); setFilterOpen(value => !value); }}>{filterOpen ? 'بستن' : 'نمایش فیلترها'} <span>{filterOpen ? '−' : '+'}</span></button></div>
+      {filterOpen && <form className="jewelry-filter-form" onSubmit={apply}>
+        <label>دسته‌بندی<select value={categoryDraft} onChange={event => setCategoryDraft(event.target.value)}><option value="">همهٔ دسته‌ها</option>{allCategories.map(item => <option key={item.id} value={item.id}>{categoryLabel(categories, item.id)}</option>)}</select></label>
+        <label>سایز<select value={size} onChange={event => setSize(event.target.value)}><option value="">همهٔ سایزها</option>{(facets.data?.sizes || []).map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label>عیار<select value={karat} onChange={event => setKarat(event.target.value)}><option value="">همهٔ عیارها</option>{(facets.data?.karats || []).map(value => <option key={value} value={value}>{money(value)} عیار</option>)}</select></label>
+        <label>وزن از (گرم)<input inputMode="decimal" value={weightMin} onChange={event => setWeightMin(digits(event.target.value).replace(/[^0-9.]/g, ''))} placeholder="مثلاً ۲" /></label>
+        <label>وزن تا (گرم)<input inputMode="decimal" value={weightMax} onChange={event => setWeightMax(digits(event.target.value).replace(/[^0-9.]/g, ''))} placeholder="مثلاً ۵" /></label>
+        <div className="jewelry-filter-price"><span>قیمت (تومان)</span><MoneyInput maxDigits={10} value={min} onValueChange={setMin} placeholder="از" aria-label="حداقل قیمت" /><MoneyInput maxDigits={10} value={max} onValueChange={setMax} placeholder="تا" aria-label="حداکثر قیمت" /></div>
+        <label className="inline-check"><input type="checkbox" checked={inStock} onChange={event => setInStock(event.target.checked)} />فقط موجودها</label><label className="inline-check"><input type="checkbox" checked={sale} onChange={event => setSale(event.target.checked)} />تخفیف‌دارها</label>
+        {filterError && <p className="error-inline" role="alert">{filterError}</p>}<div className="jewelry-filter-actions"><button className="btn" type="submit">اعمال فیلتر <ArrowLeft size={16} /></button><button className="text-link" type="button" onClick={clear}>پاک کردن فیلترها</button></div>
+      </form>}
+    </section>
+    <section className="jewelry-results" aria-label="نتایج محصولات" aria-busy={results.loading || pending}><div className="jewelry-results-toolbar"><strong>{results.loading || pending ? 'در حال جستجو…' : `${money(data?.total || 0)} محصول`}</strong><label>مرتب‌سازی<select value={params.get('sort') || 'newest'} onChange={event => update({ sort: event.target.value })}><option value="newest">جدیدترین</option><option value="price-asc">ارزان‌ترین</option><option value="price-desc">گران‌ترین</option><option value="name">نام محصول</option><option value="discount-desc">بیشترین تخفیف</option></select></label></div>
+      {!!chips.length && <div className="active-filters">{chips.map(chip => <button type="button" key={chip.key} onClick={() => update(chip.clear)}>{chip.label}<X size={14} /></button>)}<button type="button" className="clear-filters" onClick={clear}>پاک کردن همه</button></div>}
+      {results.loading && !data ? <div className="products-grid">{Array.from({ length: 8 }).map((_, index) => <div className="product-skeleton" key={index}><div /><span /><span /></div>)}</div> : results.error ? <ErrorState message={results.error} retry={results.refresh} /> : data?.items.length ? <><div className="products-grid">{data.items.map(product => <ProductCard key={product.id} p={product} categories={categories} />)}</div>{data.pages > 1 && <nav className="pagination" aria-label="صفحه‌بندی"><button className="icon-button" disabled={data.page <= 1} onClick={() => update({ page: String(data.page - 1) })} aria-label="صفحهٔ قبل"><ArrowLeft /></button><span>صفحهٔ {money(data.page)} از {money(data.pages)}</span><button className="icon-button" disabled={data.page >= data.pages} onClick={() => update({ page: String(data.page + 1) })} aria-label="صفحهٔ بعد"><ArrowLeft /></button></nav>}</> : <Empty title="محصولی پیدا نشد" text="فیلترها را تغییر دهید یا همهٔ محصولات را ببینید." action="دیدن همهٔ محصولات" href="/shop" />}
     </section>
   </main>;
 }

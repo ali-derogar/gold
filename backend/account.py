@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from .catalog import storefront_product
-from .database import client, db, now, public, public_product_filter
+from .database import client, db, now, public
 from .schemas import CredentialsInput, PasswordResetInput, ProfileInput, Address
-from .security import current_user, create_session, limit, otp_digest, password_matches
+from .security import current_user, issue_tokens, limit, otp_digest, password_matches
 
 router = APIRouter()
 
@@ -28,7 +28,6 @@ def profile(data: ProfileInput, user=Depends(current_user)):
 @router.put("/api/me/credentials")
 def save_credentials(
     data: CredentialsInput,
-    request: Request,
     response: Response,
     user=Depends(current_user),
 ):
@@ -53,23 +52,17 @@ def save_credentials(
     }
     if data.new_password:
         changes["password_hash"] = PasswordHasher().hash(data.new_password)
-    previous = (
-        {"password_hash": stored["password_hash"]}
-        if stored.get("password_hash")
-        else {"password_hash": {"$exists": False}}
-    )
-    previous.update(
-        {
-            "username": stored.get("username"),
-            "email": stored.get("email"),
-            "auth_version": stored.get("auth_version"),
-        }
-    )
+    previous = {
+        "password_hash": stored.get("password_hash"),
+        "username": stored.get("username"),
+        "email": stored.get("email"),
+        "auth_version": stored.get("auth_version"),
+    }
     update = {"$set": changes, "$inc": {"auth_version": 1}}
     if remove:
         update["$unset"] = remove
     try:
-        result = db.users.update_one(
+        updated = db.users.find_one_and_update(
             {
                 "id": user["id"],
                 "role": user["role"],
@@ -77,14 +70,13 @@ def save_credentials(
                 **previous,
             },
             update,
+            return_document=ReturnDocument.AFTER,
         )
     except DuplicateKeyError:
         raise HTTPException(409, "این نام کاربری یا ایمیل قبلاً ثبت شده است")
-    if not result.matched_count:
+    if not updated:
         raise HTTPException(409, "اطلاعات ورود تغییر کرده است؛ صفحه را تازه کنید")
-    updated = db.users.find_one({"id": user["id"]})
-    db.sessions.delete_many({"user_id": user["id"]})
-    return create_session(updated, response)
+    return issue_tokens(updated, response)
 
 
 @router.put("/api/me/password/reset")
@@ -144,8 +136,7 @@ def reset_customer_password(
 
     with client.start_session() as session:
         updated = session.with_transaction(commit)
-    db.sessions.delete_many({"user_id": user["id"]})
-    return create_session(updated, response)
+    return issue_tokens(updated, response)
 
 
 @router.post("/api/me/addresses")
@@ -212,14 +203,14 @@ def wishlist(user=Depends(current_user)):
     return [
         storefront_product(p)
         for p in db.products.find(
-            {**public_product_filter(), "id": {"$in": row.get("items", []) if row else []}}
+            {"id": {"$in": row.get("items", []) if row else []}, "active": True}
         )
     ]
 
 
 @router.put("/api/me/wishlist/{product_id}")
 def wishlist_add(product_id: str, user=Depends(current_user)):
-    if not db.products.find_one({**public_product_filter(), "id": product_id}):
+    if not db.products.find_one({"id": product_id, "active": True}):
         raise HTTPException(404, "محصول یافت نشد")
     db.wishlists.update_one(
         {"user_id": user["id"]}, {"$addToSet": {"items": product_id}}, upsert=True

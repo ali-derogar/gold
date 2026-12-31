@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Query
 from .database import db, now, public
+from .schemas import MAX_STORED_INTEGER
 
 IRAN = ZoneInfo('Asia/Tehran')
 DEFAULT_LOW_STOCK = 2
@@ -59,6 +60,30 @@ def fill_daily_rows(rows, start, end, **defaults):
     return [by_day.get(day, {"_id": day, **defaults}) for day in days]
 
 
+def paid_orders_between(start, end):
+    window = {"$gte": start, "$lt": end}
+    return {
+        "status": {"$in": ["paid", "processing", "shipped", "delivered"]},
+        "$or": [{"paid_at": window}, {"paid_at": None, "created_at": window}],
+    }
+
+
+def daily_revenue(start, end):
+    rows = db.orders.aggregate([
+        {"$match": paid_orders_between(start, end)},
+        {"$group": {
+            "_id": {"$dateToString": {
+                "format": "%Y-%m-%d",
+                "date": {"$ifNull": ["$paid_at", "$created_at"]},
+                "timezone": IRAN.key,
+            }},
+            "revenue": {"$sum": "$total"},
+            "orders": {"$sum": 1},
+        }},
+    ])
+    return fill_daily_rows(rows, start, end, revenue=0, orders=0)
+
+
 def search(term, fields):
     term = term.strip().translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك', '01234567890123456789یک'))
     if not term: return {}
@@ -72,6 +97,8 @@ def choice(value, allowed, label):
 
 
 def amount_range(low, high, field):
+    if any(value is not None and value > MAX_STORED_INTEGER for value in (low, high)):
+        raise HTTPException(422, 'مبلغ واردشده بیش از حد مجاز است')
     if low is not None and high is not None and low > high:
         raise HTTPException(422, 'حداقل مبلغ نباید بیشتر از حداکثر باشد')
     bounds = {}
@@ -80,7 +107,7 @@ def amount_range(low, high, field):
     return {field: bounds} if bounds else {}
 
 
-def listing(collection, query, options, sorts=None, default='newest', projection=None, stages=None, legacy_limit=500):
+def listing(collection, query, options, sorts=None, default='newest', projection=None, stages=None, legacy_limit=500, *, admin_id=None):
     sorts = sorts or {'newest': ('created_at', -1), 'oldest': ('created_at', 1)}
     ordering = options.sort or default
     choice(ordering, sorts, 'مرتب‌سازی')
@@ -90,14 +117,14 @@ def listing(collection, query, options, sorts=None, default='newest', projection
         tail = [{'$sort': {field: direction, 'id': direction}}]
         if legacy_limit: tail.append({'$limit': legacy_limit})
         if projection: tail.append({'$project': projection})
-        return [public(row) for row in collection.aggregate(pipeline + tail)]
+        return [public(row, admin_id=admin_id) for row in collection.aggregate(pipeline + tail)]
     count = list(collection.aggregate(pipeline + [{'$count': 'total'}]))
     total = count[0]['total'] if count else 0
     pages = max(1, (total + options.limit - 1) // options.limit)
     page = min(options.page, pages)
     tail = [{'$sort': {field: direction, 'id': direction}}, {'$skip': (page - 1) * options.limit}, {'$limit': options.limit}]
     if projection: tail.append({'$project': projection})
-    return {'items': [public(row) for row in collection.aggregate(pipeline + tail)], 'total': total, 'page': page, 'pages': pages}
+    return {'items': [public(row, admin_id=admin_id) for row in collection.aggregate(pipeline + tail)], 'total': total, 'page': page, 'pages': pages}
 
 
 def coupon_stages():

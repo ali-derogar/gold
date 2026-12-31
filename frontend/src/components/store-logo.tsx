@@ -11,6 +11,6 @@ export function StoreLogo({ src, alt, placement }: StoreLogoProps) {
   const isDefaultLogo = logo === DEFAULT_STORE_LOGO;
 
   return <span className={`store-logo-frame store-logo-frame--${placement}${isDefaultLogo ? ' is-zarrin-logo' : ''}`}>
-    <img src={logo} alt={alt} width="52" height="52" />
+    <img src={logo} alt={alt} width="1080" height="1080" />
   </span>;
 }

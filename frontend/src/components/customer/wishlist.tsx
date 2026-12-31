@@ -9,14 +9,15 @@ import { Heart } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 export function Wishlist() {
-  const { wishlist, cartReady } = useStore();
+  const { wishlist, wishlistLoading, wishlistError, refreshWishlist } = useStore();
   const [products, setProducts] = useState<Product[]>([]),
     [error, setError] = useState(''),
-    [loading, setLoading] = useState(true);
+    [loadedIds, setLoadedIds] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const productCache = useRef(new Map<string, Product | null>()),
     cachedRevision = useRef(revision);
   const ids = wishlist.join(',');
+  const loading = loadedIds !== ids;
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
@@ -37,11 +38,11 @@ export function Wishlist() {
         }),
       );
     showCached();
-    setLoading(missingIds.length > 0);
+    setLoadedIds(missingIds.length ? null : ids);
     setError('');
     mapSettledConcurrent(missingIds, 8, async (id) => {
       try {
-        return await api<Product>('/products/' + encodeURIComponent(id), {
+        return await api<Product>('/products/' + encodeURIComponent(id) + '?by=id', {
           signal: controller.signal,
         });
       } catch (reason) {
@@ -68,7 +69,7 @@ export function Wishlist() {
         if (active) setError('دریافت علاقه‌مندی‌ها انجام نشد.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setLoadedIds(ids);
       });
     return () => {
       active = false;
@@ -82,14 +83,20 @@ export function Wishlist() {
       <Breadcrumb current="علاقه‌مندی‌ها" />
       <header className="page-heading store-page-heading wishlist-masthead">
         <div>
-          
-          <h1>علاقه‌مندی‌ها</h1>
-          <p>زیورآلاتی که برای بعد ذخیره کرده‌اید.</p>
+          <span className="eyebrow">SAVED FOR LATER / ZARRIN</span>
+          <h1>انتخاب‌های دوست‌داشتنی تو</h1>
+          <p>مدل‌هایی که برای بعد نگه داشته‌ای اینجا جمع می‌شوند.</p>
         </div>
-        
+        <span className="page-heading-stamp" dir="ltr">
+          ZARRIN
+          <br />
+          SAVED
+        </span>
       </header>
-      {!cartReady || (loading && !products.length) ? (
+      {wishlistLoading || (loading && !products.length) ? (
         <Loading />
+      ) : wishlistError ? (
+        <ErrorState message={wishlistError} retry={refreshWishlist} />
       ) : error && !products.length ? (
         <ErrorState message={error} retry={retry} />
       ) : (
@@ -108,7 +115,7 @@ export function Wishlist() {
             </div>
           )}
           {products.length ? (
-            <div className="gold-products-grid">
+            <div className="products-grid">
               {products.map((p) => (
                 <ProductCard p={p} key={p.id} />
               ))}

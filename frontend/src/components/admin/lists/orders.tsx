@@ -8,16 +8,33 @@ import {
 } from '@/components/admin-tools';
 import { OrdersTable, Title } from '@/components/admin-widgets';
 import { statuses, type Order } from '@/lib/types';
+import { Download, CreditCard } from 'lucide-react';
+import Link from 'next/link';
+import type { AdminActivityItem } from '../activity';
+import { PrivateMediaLink } from '../private-media-link';
 
 export function AdminOrders() {
   const state = useAdminQuery('/admin/orders', { sort: 'newest', min_total: '', max_total: '' }),
-    load = useAdminList<Order>('/admin/orders', state);
+    load = useAdminList<Order & AdminActivityItem>('/admin/orders', state);
+  const exportQuery = new URLSearchParams(state.query);
+  exportQuery.delete('page');
+  exportQuery.delete('limit');
+  const exportDisabled = Boolean(state.rangeError) || state.search !== (state.values.q || '');
   return (
     <>
       <Title
         title="سفارش‌ها"
         subtitle="جستجو در تمام سفارش‌ها بر اساس شماره، نام مشتری، موبایل یا کد مرسوله."
-      />
+      >
+        <Link className="btn outline" href={state.href('/admin/orders/payments')}><CreditCard size={16} />پرداخت‌های نامشخص</Link>
+        {exportDisabled ? (
+          <button type="button" className="btn" disabled><Download size={16} />خروجی اکسل</button>
+        ) : (
+          <PrivateMediaLink className="btn" href={'/api/admin/orders/export?' + exportQuery.toString()} filename="orders.xlsx">
+            <Download size={16} />خروجی اکسل
+          </PrivateMediaLink>
+        )}
+      </Title>
       <div className="admin-card">
         <AdminFilters
           state={state}

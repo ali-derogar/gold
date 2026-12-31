@@ -7,6 +7,7 @@ import re
 import httpx
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 from pymongo import ReturnDocument
+from pymongo.errors import PyMongoError
 
 from .config import get_settings
 from .database import db, now
@@ -206,7 +207,7 @@ def _recipient_name(order):
     address = (order or {}).get("address") or {}
     name = address.get("name")
     name = " ".join(name.split()) if isinstance(name, str) else ""
-    return name or "مشتری گالری زرین"
+    return name or "مشتری زرین"
 
 
 def _admin_attributes(order, event):
@@ -215,14 +216,14 @@ def _admin_attributes(order, event):
         "recipient_name": _recipient_name(order),
         "customer_phone": order.get("phone") or "ثبت‌نشده",
         "amount": str(order["total"]),
-        "item_count": str(sum(item["quantity"] * item.get("piece_count", 1) for item in order["items"])),
+        "item_count": str(sum(item["quantity"] * (item.get("piece_count") or 1) for item in order["items"])),
     }
     if event in ("shipped", "delivered"):
         attributes["tracking_code"] = order.get("tracking_code") or "ثبت‌نشده"
     return attributes
 
 
-def delivery_result(job):
+def _prepare_delivery(job):
     event = job["event"]
     settings = load_settings()
     enabled = settings["events"][event]
@@ -233,7 +234,7 @@ def delivery_result(job):
     admin_code = pattern["admin_code"] if admin else None
     code = admin_code or pattern["code"]
     if not (customer or admin) or config.sms_provider != "farazsms" or not code:
-        return {"state": "skipped"}
+        return None
 
     if admin_code:
         order = db.orders.find_one(
@@ -241,12 +242,31 @@ def delivery_result(job):
             {"_id": 0, "number": 1, "address.name": 1, "phone": 1, "total": 1, "items.quantity": 1, "items.piece_count": 1, "tracking_code": 1},
         )
         if not order:
-            return {"state": "skipped"}
+            return None
         attributes = _admin_attributes(order, event)
     else:
         order = db.orders.find_one({"id": job["order_id"]}, {"_id": 0, "address.name": 1})
         attributes = {**job["attributes"], "recipient_name": _recipient_name(order)}
+    return code, attributes
 
+
+def _retry_delivery(job):
+    attempts = job["attempts"]
+    if attempts <= len(RETRY_DELAYS):
+        return {"state": "queued", "next_attempt_at": now() + RETRY_DELAYS[attempts - 1]}
+    return {"state": "failed"}
+
+
+def delivery_result(job):
+    try:
+        delivery = _prepare_delivery(job)
+    except PyMongoError:
+        # Settings and order reads happen before any request to the provider.
+        return _retry_delivery(job)
+    if delivery is None:
+        return {"state": "skipped"}
+
+    code, attributes = delivery
     try:
         provider_id = send_pattern(code, job["recipient"], attributes)
         result = {"state": "accepted"}
@@ -266,10 +286,7 @@ def delivery_result(job):
     except (httpx.RequestError, ValueError):
         return {"state": "unknown"}
 
-    attempts = job["attempts"]
-    if attempts <= len(RETRY_DELAYS):
-        return {"state": "queued", "next_attempt_at": now() + RETRY_DELAYS[attempts - 1]}
-    return {"state": "failed"}
+    return _retry_delivery(job)
 
 
 def dispatch_order_sms():

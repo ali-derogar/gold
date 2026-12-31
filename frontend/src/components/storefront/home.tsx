@@ -1,85 +1,35 @@
-import { ArrowLeft, Headphones, Ruler, WalletCards } from 'lucide-react';
+import { StoreMotion } from '@/components/store-motion';
+import { homeCategories } from '@/lib/home-categories';
+import type { Category, Product, Store } from '@/lib/types';
+import { ArrowUpLeft, BadgeCheck, Scale, ShieldCheck, Truck } from 'lucide-react';
 import Link from 'next/link';
-import { galleryHeroAlt, galleryHeroImage } from '@/lib/gallery-images';
-import type { Category, PageData, Store } from '@/lib/types';
+import type { ReactNode } from 'react';
+import { MediaImage } from './media-image';
 import { ProductCard } from './product-card';
 
-export function Home({ store, categories, latest, sale }: {
-  store: Store; categories: Category[]; latest: Pick<PageData, 'items'>; sale: Pick<PageData, 'items'>;
-}) {
-  const heroImage = galleryHeroImage(store.hero_image);
-  return <main className="gold-home">
-    <section className="gold-hero" aria-labelledby="gold-hero-title">
-      <img className="gold-hero-image" src={heroImage} alt={heroImage === store.hero_image ? store.home_hero_image_alt || '' : galleryHeroAlt} fetchPriority="high" width={1536} height={1024} />
-      <div className="container gold-hero-inner">
-        <div className="gold-hero-copy">
-          <p className="gold-overline">{store.home_hero_kicker || store.name}</p>
-          <h1 id="gold-hero-title">{store.home_hero_title || 'طلایی برای'} <em>{store.home_hero_emphasis || 'لحظه‌های شما'}</em></h1>
-          <p className="gold-hero-description">{store.home_hero_description || 'زیورآلات طلا با وزن، عیار و قیمت مشخص.'}</p>
-          <div className="gold-hero-actions">
-            <Link href="/shop" className="btn">{store.home_hero_primary_cta || 'مشاهدهٔ زیورآلات'} <ArrowLeft size={18} /></Link>
-            <Link href="/guide" className="gold-text-link">{store.home_hero_secondary_cta || 'راهنمای خرید'}</Link>
-          </div>
-        </div>
+export function Home({ store, categories, arrivals, sale }: { store: Store; categories: Category[]; arrivals: ReactNode; sale: ReactNode }) {
+  const displayedCategories = homeCategories(categories, store.home_category_ids);
+  return <main className="storefront-home jewelry-home">
+    <StoreMotion />
+    <section className="jewelry-hero container">
+      <div className="jewelry-hero-copy"><span className="eyebrow">طراحی برای لحظه‌های ماندگار</span>
+        <h1>{store.home_hero_title || 'زیباییِ طلا،'}<br /><em>{store.home_hero_emphasis || 'انتخابِ شما'}</em></h1>
+        <p>{store.home_hero_description || 'زیورآلات را به‌صورت تکی انتخاب کنید؛ سایز، وزن و قیمت هر گزینه را پیش از خرید ببینید.'}</p>
+        <div className="jewelry-hero-actions"><Link className="btn" href="/shop">مشاهدهٔ زیورآلات <ArrowUpLeft size={18} /></Link><Link className="jewelry-hero-secondary" href="/guide">راهنمای خرید <ArrowUpLeft size={16} /></Link></div>
+        <div className="jewelry-hero-note"><span>وزن و سایز</span><i /><span>قیمت نهایی هر گزینه</span><i /><span>خرید تکی</span></div>
       </div>
+      <div className="jewelry-hero-visual"><MediaImage src={store.hero_image || '/media/zarrin-hero-new.png'} alt={store.home_hero_image_alt || 'انگشتر و زنجیر طلایی روی زمینهٔ عاجی'} width={1200} height={900} sizes="(max-width: 760px) 100vw, 58vw" loading="eager" fetchPriority="high" /><span className="jewelry-hero-seal">گالری<br />زرین</span></div>
     </section>
-
-    {store.home_show_promises !== false && <section className="gold-assurances" aria-label="امکانات خرید">
-      <div className="container">
-        <div><Ruler /><span><strong>{store.home_promise_1_title || 'مشخصات هر قطعه'}</strong><small>{store.home_promise_1_description || 'نمایش وزن و عیار هر محصول'}</small></span></div>
-        <div><WalletCards /><span><strong>{store.home_promise_2_title || 'پرداخت اینترنتی'}</strong><small>{store.home_promise_2_description || 'مشاهدهٔ مبلغ نهایی پیش از پرداخت'}</small></span></div>
-        <div><Headphones /><span><strong>{store.home_promise_3_title || 'راهنمای خرید'}</strong><small>{store.home_promise_3_description || 'تماس با گالری'}</small></span></div>
-      </div>
-    </section>}
-
-    {store.home_show_categories !== false && categories.length > 0 && <section className="container gold-section">
-      <div className="gold-section-heading">
-        <h2>{[store.home_categories_title || 'دسته‌بندی زیورآلات', store.home_categories_emphasis].filter(Boolean).join(' ')}</h2>
-        <Link href="/shop" className="gold-text-link">{store.home_categories_cta || 'همهٔ زیورآلات'} <ArrowLeft size={16} /></Link>
-      </div>
-      <div className="gold-category-grid">
-        {categories.map(category => <Link key={category.id} className="gold-category" href={`/shop?category=${encodeURIComponent(category.id)}`}>
-          <img src={category.image || '/placeholder.svg'} alt="" width={504} height={504} />
-          <span>{category.name}<ArrowLeft size={16} /></span>
-        </Link>)}
-      </div>
-    </section>}
-
-    {store.home_show_arrivals !== false && latest.items.length > 0 && <section className="container gold-section">
-      <div className="gold-section-heading">
-        <div><h2>{store.home_arrivals_title || 'منتخب گالری'}</h2>{store.home_arrivals_description && <p>{store.home_arrivals_description}</p>}</div>
-        <Link href="/shop" className="gold-text-link">{store.home_arrivals_cta || 'دیدن همهٔ مدل‌ها'} <ArrowLeft size={16} /></Link>
-      </div>
-      <div className="gold-products-grid">
-        {latest.items.map(product => <ProductCard key={product.id} p={product} categories={categories} />)}
-      </div>
-    </section>}
-
-    {store.home_show_editorial && <section className="container gold-section">
-      <div className="gold-section-heading">
-        <div><h2>{[store.home_editorial_title, store.home_editorial_emphasis].filter(Boolean).join(' ') || 'راهنمای انتخاب زیورآلات'}</h2>{store.home_editorial_description && <p>{store.home_editorial_description}</p>}</div>
-        <Link href="/guide" className="gold-text-link">{store.home_editorial_cta || 'راهنمای خرید'} <ArrowLeft size={16} /></Link>
-      </div>
-      <div className="gold-editorial-grid">{store.editorial_images.map((src, index) => src && <figure key={src}>
-        <img src={src} alt={store.home_editorial_image_alts?.[index] || ''} loading="lazy" />
-        {store.home_editorial_image_titles?.[index] && <figcaption>{store.home_editorial_image_titles[index]}</figcaption>}
-      </figure>)}</div>
-    </section>}
-
-    {store.home_show_sales !== false && sale.items.length > 0 && <section className="container gold-section">
-      <div className="gold-section-heading">
-        <div><h2>{[store.home_sale_title || 'پیشنهادهای گالری', store.home_sale_emphasis].filter(Boolean).join(' ')}</h2>{store.home_sale_description && <p>{store.home_sale_description}</p>}</div>
-        <Link href="/shop?sale=true" className="gold-text-link">{store.home_sale_cta || 'همهٔ پیشنهادها'} <ArrowLeft size={16} /></Link>
-      </div>
-      <div className="gold-products-grid">{sale.items.map(product => <ProductCard key={product.id} p={product} categories={categories} />)}</div>
-    </section>}
-
-    {store.home_show_manifesto && <section className="container gold-section">
-      <div className="gold-section-heading">
-        <div><h2>{[store.home_manifesto_title, store.home_manifesto_emphasis].filter(Boolean).join(' ')}</h2><p>{store.home_manifesto_description}</p></div>
-        <Link href="/contact" className="gold-text-link">{store.home_manifesto_cta || 'تماس با گالری'} <ArrowLeft size={16} /></Link>
-      </div>
-    </section>}
-
+    <div className="jewelry-trust-strip" aria-label="ویژگی‌های خرید"><div><Scale size={18} /><span>وزن دقیق هر گزینه</span></div><div><BadgeCheck size={18} /><span>قیمت نهایی مشخص</span></div><div><Truck size={18} /><span>ارسال به سراسر ایران</span></div><div><ShieldCheck size={18} /><span>پرداخت امن</span></div></div>
+    {displayedCategories.length > 0 && <section className="jewelry-categories container"><div className="jewelry-section-head"><div><span className="eyebrow">دسته‌بندی‌ها</span><h2>از کجا شروع کنیم؟</h2></div><Link className="text-link" href="/shop">همهٔ محصولات <ArrowUpLeft size={17} /></Link></div><div className="jewelry-category-grid">{displayedCategories.slice(0, 4).map((category, index) => <Link className="jewelry-category-card" href={`/shop?category=${encodeURIComponent(category.id)}`} key={category.id}><span className="jewelry-category-index">{`۰${index + 1}`}</span><img src={category.image || '/placeholder.svg'} alt="" loading="lazy" /><span className="jewelry-category-name">{category.name}<ArrowUpLeft size={18} /></span></Link>)}</div></section>}
+    {store.home_show_arrivals !== false && arrivals}
+    {store.home_show_sales !== false && sale}
+    <section className="jewelry-editorial container"><div><span className="eyebrow">گالری زرین</span><h2>انتخابی که<br /><em>برای شماست.</em></h2><p>هر قطعه را با جزئیات همان گزینه بررسی کنید: سایز، وزن، عیار، قیمت و موجودی.</p><Link href="/shop">انتخاب قطعهٔ دلخواه <ArrowUpLeft size={18} /></Link></div><div className="jewelry-editorial-image"><img src="/media/zarrin-necklace.webp" alt="گردنبند طلایی گالری زرین" loading="lazy" /><span>یک انتخاب<br />برای همیشه</span></div></section>
   </main>;
+}
+
+export function HomeArrivals({ store, categories, products }: { store: Store; categories: Category[]; products: Product[] }) {
+  const arrivals = products.filter(product => product.active && product.variants?.length).slice(0, 4);
+  if (!arrivals.length) return null;
+  return <section id="new-arrivals" className="jewelry-arrivals container" aria-labelledby="new-title"><div className="jewelry-section-head"><div><span className="eyebrow">{store.home_arrivals_kicker || 'تازه به گالری اضافه شده'}</span><h2 id="new-title">{store.home_arrivals_title || 'تازه‌رسیده‌ها'}</h2></div><Link className="text-link" href="/shop?sort=newest">همهٔ تازه‌رسیده‌ها <ArrowUpLeft size={17} /></Link></div><div className="products-grid">{arrivals.map(product => <ProductCard p={product} categories={categories} key={product.id} />)}</div></section>;
 }

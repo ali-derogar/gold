@@ -1,24 +1,27 @@
 import { serverApi } from '@/lib/server';
-import type { Category, Store } from '@/lib/types';
+import type { AboutSection, Category, Store } from '@/lib/types';
 import { Footer } from '@/components/footer';
 import { Header } from '@/components/storefront/header';
 import { StoreMusic } from '@/components/storefront/music';
 import type { Metadata, Viewport } from 'next';
-
 export const metadata: Metadata = { icons: { icon: '/icon.svg', apple: '/icons/zarrin-180.png' } };
-export const viewport: Viewport = { themeColor: '#fbf8f3' };
+export const viewport: Viewport = { themeColor: '#f7f4ed' };
 export const dynamic = 'force-dynamic';
-
 export default async function StoreLayout({ children }: { children: React.ReactNode }) {
-  const [store, categories] = await Promise.all([
+  const [store, categories, footerAbout] = await Promise.all([
     serverApi<Store>('/store'),
     serverApi<Category[]>('/categories/tree').catch(() => []),
+    serverApi<{ sections: AboutSection[] }>('/about?footer=true').catch(() => ({ sections: [] })),
   ]);
-  return <div className="gold-shell">
-    <a className="skip-link gold-skip-link" href="#content">رفتن به محتوای اصلی</a>
-    <Header store={store} categories={categories} />
-    <div id="content" className="gold-content" tabIndex={-1}>{children}</div>
-    <Footer store={store} />
-    <StoreMusic />
-  </div>;
+
+  return (
+    <div className="storefront-shell storefront-shell--ambient">
+      <div className="storefront-ambient" aria-hidden="true" />
+      <a className="skip-link" href="#content">رفتن به محتوای اصلی</a>
+      <Header store={store} categories={categories} />
+      <StoreMusic />
+      <div id="content" className="storefront-content" tabIndex={-1}>{children}</div>
+      <Footer store={store} aboutSections={footerAbout.sections} />
+    </div>
+  );
 }

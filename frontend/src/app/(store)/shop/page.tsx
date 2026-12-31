@@ -1,21 +1,26 @@
+import { Suspense } from 'react';
 import { Shop } from '@/components/storefront/shop';
+import { catalogueQuery } from '@/lib/catalogue-query';
 import { serverApi } from '@/lib/server';
-import { digits, type Category, type PageData } from '@/lib/types';
+import type { Category, PageData } from '@/lib/types';
+import { Loading } from '@/components/ui';
 
-export const metadata = { title: 'زیورآلات طلا' };
+export const metadata = { title: 'محصولات' };
 
-export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const params = await searchParams;
-  const filters: Record<string, string> = {};
-  for (const key of ['q', 'category', 'karat', 'min_price', 'max_price', 'sort', 'in_stock', 'sale', 'page']) {
-    const value = params[key];
-    if (typeof value !== 'string' || !value.trim()) continue;
-    filters[key] = ['karat', 'min_price', 'max_price', 'page'].includes(key) ? digits(value).trim().replace(/[٬,.\s]/g, '') : value.trim();
-  }
-  const [categories, facets, data] = await Promise.all([
-    serverApi<Category[]>('/categories/tree').catch(() => []),
-    serverApi<{ karats: number[] }>('/catalogue/filters').catch(() => ({ karats: [] })),
-    serverApi<PageData>('/products?' + new URLSearchParams(filters)).catch(() => null),
+async function Catalogue({ searchParams }: Pick<PageProps<'/shop'>, 'searchParams'>) {
+  const categoriesRequest = serverApi<Category[]>('/categories/tree').catch(() => []);
+  const query = catalogueQuery(Object.entries(await searchParams));
+  const [categories, serverProducts] = await Promise.all([
+    categoriesRequest,
+    serverApi<PageData>(`/products?${query}`).catch(() => undefined),
   ]);
-  return <Shop key={JSON.stringify(filters)} categories={categories} karats={facets.karats} data={data} filters={filters} />;
+  return <Shop categories={categories} serverProducts={serverProducts} />;
+}
+
+export default function Page({ searchParams }: PageProps<'/shop'>) {
+  return (
+    <Suspense fallback={<Loading />}>
+      <Catalogue searchParams={searchParams} />
+    </Suspense>
+  );
 }

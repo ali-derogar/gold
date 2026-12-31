@@ -1,8 +1,11 @@
 'use client';
-import { Confirm, ImageField, Title } from '@/components/admin-widgets';
+import { Confirm, Title } from '@/components/admin-widgets';
+import { AdminStatusBadge } from '../status-badge';
+import { CategoryArtworkField } from '@/components/category-artwork';
 import { useStore } from '@/components/providers';
 import { ErrorState, Loading, useLoad } from '@/components/ui';
 import { api } from '@/lib/api';
+import { fallbackToPlaceholder } from '@/lib/image-fallback';
 import { categoryLabel, flattenCategories, money, type Category } from '@/lib/types';
 import { ArrowDown, ArrowUp, ChevronDown, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import Link from 'next/link';
@@ -25,7 +28,8 @@ export function AdminCategories() {
   const [edit, setEdit] = useState<Category | null>(null),
     [busy, setBusy] = useState(false),
     [remove, setRemove] = useState<Category | null>(null),
-    [error, setError] = useState('');
+    [error, setError] = useState(''),
+    [artworkBusy, setArtworkBusy] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set()),
     [collapsedResults, setCollapsedResults] = useState<Set<string>>(new Set()),
     [query, setQuery] = useState(''),
@@ -99,6 +103,7 @@ export function AdminCategories() {
     ]);
   const open = (category: Category) => {
     setError('');
+    setArtworkBusy(false);
     setEdit(category);
   };
   const reorder = async (
@@ -175,16 +180,17 @@ export function AdminCategories() {
             ) : (
               <span className="category-expand-spacer" />
             )}
-            <img src={category.image || '/placeholder.svg'} alt="" />
+            <img src={category.image || '/placeholder.svg'} alt="" onError={fallbackToPlaceholder} />
             <div className="category-tree-copy">
               <div className="category-tree-heading">
                 <strong>{category.name}</strong>
                 <bdi dir="ltr" className="category-tree-slug">
                   {category.slug}
                 </bdi>
-                {category.is_active === false && (
-                  <span className="admin-badge inactive">غیرفعال</span>
-                )}
+                <AdminStatusBadge
+                  label={category.is_active === false ? 'غیرفعال' : 'فعال'}
+                  tone={category.is_active === false ? 'neutral' : 'success'}
+                />
               </div>
               {category.description && (
                 <small className="muted category-tree-description">{category.description}</small>
@@ -398,7 +404,7 @@ export function AdminCategories() {
             onSubmit={async (event) => {
               event.preventDefault();
               const submittedForm = event.currentTarget;
-              if (busy) return;
+              if (busy || artworkBusy) return;
               setBusy(true);
               setError('');
               const body = {
@@ -431,7 +437,7 @@ export function AdminCategories() {
                 <button
                   type="button"
                   className="icon-button"
-                  disabled={busy}
+                  disabled={busy || artworkBusy}
                   onClick={() => setEdit(null)}
                   aria-label="بستن"
                 >
@@ -483,8 +489,9 @@ export function AdminCategories() {
                   ))}
                 </select>
               </label>
-              <ImageField
-                label="تصویر دسته‌بندی"
+              <CategoryArtworkField
+                onBusyChange={setArtworkBusy}
+                categoryName={edit.name}
                 value={edit.image || ''}
                 change={(image) => setEdit((current) => (current ? { ...current, image } : null))}
               />
@@ -502,13 +509,13 @@ export function AdminCategories() {
                 </p>
               )}
               <div className="form-actions">
-                <button className="btn" disabled={busy}>
+                <button className="btn" disabled={busy || artworkBusy}>
                   {busy ? 'در حال ذخیره…' : 'ذخیره دسته‌بندی'}
                 </button>
                 <button
                   className="btn outline"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || artworkBusy}
                   onClick={() => setEdit(null)}
                 >
                   انصراف
