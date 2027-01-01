@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from urllib.parse import parse_qsl, urlencode
 from pydantic import AliasChoices, BaseModel, Field, StringConstraints, field_validator, model_validator
 from .identity import normalize_email, normalize_username
+from .pricing import calculate_jewelry_price
 
 _DIGIT_TRANSLATION = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
 MAX_PRICE = 1_000_000_000
@@ -100,25 +101,19 @@ _PRODUCT_IMAGE_RE = re.compile(r'/(?:media/[a-zA-Z0-9_.-]+|api/media/[a-f0-9-]+/
 _PRODUCT_MODEL_RE = re.compile(r'/api/media/[a-f0-9-]+/content')
 
 
-class Variant(BaseModel):
+class VariantInput(BaseModel):
+    model_config = {'extra': 'forbid'}
+
     id: str = Field(min_length=1, max_length=80, pattern=r'^[\w-]+$')
     size: str = Field(default='', max_length=60)
     weight_mg: int = Field(strict=True, gt=0, le=100_000_000)
     karat: int = Field(strict=True, ge=1, le=24)
-    price: int = Field(strict=True, gt=0, le=MAX_PRICE)
-    compare_price: int = Field(default=0, strict=True, ge=0, le=MAX_PRICE)
     stock: int = Field(strict=True, ge=0, le=MAX_VARIANT_STOCK)
 
     @field_validator('size', mode='before')
     @classmethod
     def trim_size(cls, value):
         return value.strip() if isinstance(value, str) else value
-
-    @model_validator(mode='after')
-    def valid_variant_prices(self):
-        if self.compare_price and self.compare_price <= self.price:
-            raise ValueError('قیمت پیش از تخفیف باید از قیمت فروش بیشتر باشد')
-        return self
 
 
 class ProductInput(BaseModel):
@@ -131,7 +126,13 @@ class ProductInput(BaseModel):
     studio_model_url: str | None = None
     description: str = Field(default='', max_length=20000)
     size_guide: str = Field(default='', max_length=5000)
-    variants: list[Variant] = Field(min_length=1, max_length=200)
+    gold_price_per_gram: int = Field(strict=True, gt=0, le=MAX_PRICE)
+    tax_percent: float = Field(ge=0, le=100, allow_inf_nan=False)
+    labor_percent: float = Field(ge=0, le=100, allow_inf_nan=False)
+    profit_percent: float = Field(ge=0, le=100, allow_inf_nan=False)
+    vat_percent: float = Field(ge=0, le=100, allow_inf_nan=False)
+    discount_percent: float = Field(ge=0, lt=100, allow_inf_nan=False)
+    variants: list[VariantInput] = Field(min_length=1, max_length=200)
     active: bool = True
     featured: bool = False
 
@@ -154,6 +155,19 @@ class ProductInput(BaseModel):
         if len(set(x.id for x in self.variants)) != len(self.variants): raise ValueError('شناسه تنوع باید یکتا باشد')
         if len(set((x.size.casefold(), x.weight_mg, x.karat) for x in self.variants)) != len(self.variants):
             raise ValueError('ترکیب سایز، وزن و عیار باید یکتا باشد')
+        for variant in self.variants:
+            price, compare_price = calculate_jewelry_price(
+                weight_mg=variant.weight_mg,
+                karat=variant.karat,
+                gold_price_per_gram=self.gold_price_per_gram,
+                labor_percent=self.labor_percent,
+                profit_percent=self.profit_percent,
+                tax_percent=self.tax_percent,
+                vat_percent=self.vat_percent,
+                discount_percent=self.discount_percent,
+            )
+            if price < 1 or price > MAX_PRICE or compare_price > MAX_PRICE:
+                raise ValueError('قیمت محاسبه‌شدهٔ یکی از گزینه‌ها خارج از بازهٔ مجاز است')
         return self
 
 

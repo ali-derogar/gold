@@ -28,6 +28,7 @@ from .category_artworks import router as category_artworks_router
 from .commerce import expire_orders
 from .config import get_settings
 from .database import client, initialize
+from .gold_price import router as gold_price_router
 from .media import purge_deleted_images, router as media_router
 from .media_storage import ensure_media_bucket, health_storage, storage
 from .music import router as music_router
@@ -128,6 +129,7 @@ for router in (
     admin_dashboard_router,
     admin_reports_router,
     admin_catalog_router,
+    gold_price_router,
     media_router,
     music_router,
 ):

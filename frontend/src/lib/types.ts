@@ -1,5 +1,5 @@
 export interface Variant { id: string; size: string; weight_mg: number; karat: number; price: number; compare_price: number; stock: number }
-export interface Product { id: string; slug: string; name: string; sku: string; category_id: string; price: number; compare_price: number; images: string[]; studio_model_url?: string | null; description: string; size_guide?: string; variants: Variant[]; active: boolean; featured: boolean; created_at?: string; revision?: number; demo?: boolean }
+export interface Product { id: string; slug: string; name: string; sku: string; category_id: string; price: number; compare_price: number; gold_price_per_gram?: number; tax_percent?: number; labor_percent?: number; profit_percent?: number; vat_percent?: number; discount_percent?: number; images: string[]; studio_model_url?: string | null; description: string; size_guide?: string; variants: Variant[]; active: boolean; featured: boolean; created_at?: string; revision?: number; demo?: boolean }
 export interface Category { id: string; name: string; image: string; slug?: string; description?: string | null; parent_id?: string | null; is_active?: boolean; sort_order?: number; product_count?: number; children?: Category[] }
 export interface Store {
   id: string; name: string; announcement: string; hero_image: string; editorial_images: string[]; logo: string;

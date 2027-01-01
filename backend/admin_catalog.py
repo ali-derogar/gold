@@ -26,6 +26,7 @@ from .media import (
     validate_uploaded_images,
     validate_uploaded_models,
 )
+from .pricing import calculate_jewelry_price
 from .schemas import (
     BulkProductChanges,
     BulkProductPreview,
@@ -135,6 +136,24 @@ def product_price_fields(variants):
     return {"price": cheapest["price"], "compare_price": cheapest.get("compare_price", 0)}
 
 
+def priced_variants(data: ProductInput):
+    variants = []
+    for variant in data.variants:
+        value = variant.model_dump()
+        value['price'], value['compare_price'] = calculate_jewelry_price(
+            weight_mg=variant.weight_mg,
+            karat=variant.karat,
+            gold_price_per_gram=data.gold_price_per_gram,
+            labor_percent=data.labor_percent,
+            profit_percent=data.profit_percent,
+            tax_percent=data.tax_percent,
+            vat_percent=data.vat_percent,
+            discount_percent=data.discount_percent,
+        )
+        variants.append(value)
+    return variants
+
+
 def reserved_quantities(product_id: str, item_field: str, item_ids: Collection[str]) -> dict[str, int]:
     line = {"product_id": product_id, item_field: {"$in": list(item_ids)}}
     if item_field == "variant_id":
@@ -151,11 +170,13 @@ def reserved_quantities(product_id: str, item_field: str, item_ids: Collection[s
 @router.post("/api/admin/products", status_code=201)
 def create_product(data: ProductInput, user=Depends(admin_user)):
     model_url = data.studio_model_url or ""
+    variants = priced_variants(data)
     p = {
         "id": str(uuid4()),
         **data.model_dump(exclude={"revision", "studio_model_url"}),
         "studio_model_url": model_url,
-        **product_price_fields([variant.model_dump() for variant in data.variants]),
+        "variants": variants,
+        **product_price_fields(variants),
         "catalog_kind": "jewelry",
         "revision": 0,
         "created_at": now().isoformat(),
@@ -283,7 +304,7 @@ def update_product(pid: str, data: ProductInput, background: BackgroundTasks, us
     model_changed = model_url != current_model_url
     removed_models = [current_model_url] if model_changed and current_model_url else []
     moved = data.category_id != current.get("category_id")
-    variants = [variant.model_dump() for variant in data.variants]
+    variants = priced_variants(data)
     incoming = {variant["id"]: variant for variant in variants}
     changed = {
         previous["id"] for previous in current.get("variants", [])
@@ -299,6 +320,7 @@ def update_product(pid: str, data: ProductInput, background: BackgroundTasks, us
     changes = {
         **data.model_dump(exclude={"revision", "studio_model_url"}),
         "studio_model_url": model_url,
+        "variants": variants,
         **product_price_fields(variants),
         "catalog_kind": "jewelry",
         "updated_at": now(),
