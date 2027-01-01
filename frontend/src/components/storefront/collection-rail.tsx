@@ -46,6 +46,9 @@ export function CollectionRail({ products, categories }: { products: Product[]; 
 
   return (
     <div className="collection-rail">
+      <ul ref={rail} id={railId} className="collection-items" aria-label="محصولات تازه‌رسیده">
+        {matching.map(product => <li key={product.id}><ProductCard p={product} categories={categories} /></li>)}
+      </ul>
       <div className="collection-toolbar">
         {filters.length > 1 && <div className="collection-tabs" aria-label="دستهٔ تازه‌رسیده‌ها" role="group">
           <button type="button" aria-pressed={!category} aria-controls={railId} onClick={() => select('')}>همه</button>
@@ -62,9 +65,6 @@ export function CollectionRail({ products, categories }: { products: Product[]; 
           </>}
         </div>
       </div>
-      <ul ref={rail} id={railId} className="collection-items" aria-label="محصولات تازه‌رسیده">
-        {matching.map(product => <li key={product.id}><ProductCard p={product} categories={categories} /></li>)}
-      </ul>
     </div>
   );
 }

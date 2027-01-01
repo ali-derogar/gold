@@ -4,8 +4,9 @@ import { Footer } from '@/components/footer';
 import { Header } from '@/components/storefront/header';
 import { StoreMusic } from '@/components/storefront/music';
 import type { Metadata, Viewport } from 'next';
+import './storefront.css';
 export const metadata: Metadata = { icons: { icon: '/icon.svg', apple: '/icons/zarrin-180.png' } };
-export const viewport: Viewport = { themeColor: '#f7f4ed' };
+export const viewport: Viewport = { themeColor: '#f7f1e8' };
 export const dynamic = 'force-dynamic';
 export default async function StoreLayout({ children }: { children: React.ReactNode }) {
   const [store, categories, footerAbout] = await Promise.all([

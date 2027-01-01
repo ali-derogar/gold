@@ -31,7 +31,8 @@ export function Shop({ categories, serverProducts }: { categories: Category[]; s
   const allCategories = flattenCategories(categories), selected = allCategories.find(item => item.id === category);
   const selectedParent = selected?.parent_id ? allCategories.find(item => item.id === selected.parent_id) : undefined;
   const visibleCategories = selected?.children?.length ? selected.children : selectedParent?.children || categories;
-  const title = q ? `نتایج «${q}»` : params.get('sale') === 'true' ? 'پیشنهادهای ویژه' : selected?.name || 'زیورآلات';
+  const featured = params.get('featured') === 'true';
+  const title = q ? `نتایج «${q}»` : params.get('sale') === 'true' ? 'پیشنهادهای ویژه' : selected?.name || (featured ? 'منتخب‌های زرین' : 'زیورآلات');
   const shopHref = (values: Record<string, string>) => {
     const next = new URLSearchParams(queryString);
     Object.entries(values).forEach(([key, value]) => value ? next.set(key, value) : next.delete(key));
@@ -71,6 +72,7 @@ export function Shop({ categories, serverProducts }: { categories: Category[]; s
     }),
     ...(params.get('in_stock') === 'true' ? [{ key: 'stock', label: 'موجود', clear: { in_stock: '' } }] : []),
     ...(params.get('sale') === 'true' ? [{ key: 'sale', label: 'تخفیف‌دار', clear: { sale: '' } }] : []),
+    ...(featured ? [{ key: 'featured', label: 'منتخب‌ها', clear: { featured: '' } }] : []),
   ];
   return <main className="container catalogue jewelry-catalogue">
     <Breadcrumb current={title} />

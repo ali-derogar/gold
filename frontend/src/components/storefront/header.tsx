@@ -1,13 +1,13 @@
 'use client';
 import { useStore } from '@/components/providers';
 import { StoreLogo } from '@/components/store-logo';
+import { DEFAULT_STORE_LOGO, getStoreLogoPath } from '@/lib/store-logo';
 import type { Category, Store } from '@/lib/types';
 import { money } from '@/lib/types';
 import {
   ArrowUpLeft,
+  ChevronDown,
   ChevronLeft,
-  Download,
-  Gem,
   Headset,
   Heart,
   House,
@@ -15,6 +15,7 @@ import {
   Menu,
   Search,
   ShoppingBag,
+  Truck,
   UserRound,
   X,
 } from 'lucide-react';
@@ -71,13 +72,26 @@ export function Header({ store, categories }: { store: Store; categories: Catego
   const searchTrigger = useRef<HTMLButtonElement>(null),
     searchDialog = useRef<HTMLDivElement>(null),
     searchOpener = useRef<HTMLElement | null>(null);
+  const collections = useRef<HTMLDetailsElement>(null);
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const home = pathname === '/';
+  const product = pathname.startsWith('/product/');
+  const shop = pathname === '/shop';
   const saleActive = pathname.startsWith('/shop') && searchParams.get('sale') === 'true';
   const categoryId = searchParams.get('category') || '';
-  const allProductsCurrent = pathname.startsWith('/shop') && !saleActive && !categoryId;
+  const featured = shop && searchParams.get('featured') === 'true';
+  const newest = shop && searchParams.get('sort') === 'newest' && !featured && !saleActive && !categoryId;
+  const searchTerm = searchParams.get('q') || '';
   const router = useRouter();
   const logo = store.logo;
+  const announcement = store.shipping_fee === 0 ? 'ارسال رایگان سفارش‌ها' : store.free_shipping_threshold > 0
+    ? `ارسال رایگان برای سفارش‌های ${money(store.free_shipping_threshold)} تومان و بیشتر`
+    : store.announcement || 'ارسال به سراسر ایران';
+  const shopSearch = (value: string) => {
+    const term = value.trim();
+    router.push(term ? '/shop?q=' + encodeURIComponent(term) : '/shop');
+  };
   const openSearch = (button: HTMLButtonElement) => {
     searchOpener.current = button;
     setQuery(searchParams.get('q') || '');
@@ -90,8 +104,14 @@ export function Header({ store, categories }: { store: Store; categories: Catego
   useEffect(() => {
     const shell = headerRef.current?.closest<HTMLElement>('.storefront-shell');
     if (!shell) return;
-    shell.style.setProperty('--street-sticky-panel-top', headerHidden ? '16px' : '96px');
+    const header = headerRef.current;
+    if (!header) return;
+    const updatePanelTop = () => shell.style.setProperty('--street-sticky-panel-top', `${headerHidden ? 16 : header.offsetHeight + 16}px`);
+    updatePanelTop();
+    const resize = new ResizeObserver(updatePanelTop);
+    resize.observe(header);
     return () => {
+      resize.disconnect();
       shell.style.removeProperty('--street-sticky-panel-top');
     };
   }, [headerHidden]);
@@ -100,7 +120,7 @@ export function Header({ store, categories }: { store: Store; categories: Catego
       updateHeaderVisibility(false);
       return;
     }
-    const desktop = window.matchMedia?.('(min-width: 768px)');
+    const desktop = window.matchMedia?.('(min-width: 1001px)');
     let previousY = window.scrollY;
     let desktopScrollDirection: 'up' | 'down' | null = null;
     let desktopDirectionDistance = 0;
@@ -238,31 +258,57 @@ export function Header({ store, categories }: { store: Store; categories: Catego
   return (
     <>
       <div className="street-announcement">
-        <Gem size={13} aria-hidden="true" />
-        <span>{store.announcement || 'زیورآلات طلا با وزن و قیمت مشخص'}</span>
-        <Link href="/track">پیگیری سفارش <ArrowUpLeft size={13} /></Link>
+        <Truck size={24} strokeWidth={1.4} aria-hidden="true" />
+        <span>{announcement}</span>
       </div>
       <header
         ref={headerRef}
-        className={`street-header${headerHidden ? ' is-hidden' : ''}`}
+        className={`street-header${home ? ' is-home' : ''}${headerHidden ? ' is-hidden' : ''}`}
         onFocusCapture={() => updateHeaderVisibility(false)}
       >
         <div className="street-header-main container">
           <Link className="street-brand" href="/" aria-label={'صفحه اصلی ' + store.name}>
-            <StoreLogo src={logo} alt="" placement="header" />
-            <span>{store.name}</span>
+            {getStoreLogoPath(logo) === DEFAULT_STORE_LOGO ? (
+              <span className="store-wordmark" aria-hidden="true">
+                <span className="zarrin-petal" />
+                <strong>زرین</strong>
+                <span className="wordmark-caption">{store.name}</span>
+              </span>
+            ) : <StoreLogo src={logo} alt="" placement="header" />}
           </Link>
           <nav className="street-desktop-nav" aria-label="منوی اصلی">
-            <Link className={allProductsCurrent ? 'active' : ''} aria-current={allProductsCurrent ? 'page' : undefined} href="/shop">همهٔ زیورآلات</Link>
-            {categories.slice(0, 3).map(category => (
-              <Link className={!saleActive && categoryId === category.id ? 'active' : ''}
-                aria-current={!saleActive && categoryId === category.id ? 'page' : undefined}
-                href={`/shop?category=${encodeURIComponent(category.id)}`} key={category.id}>
-                {category.name}
-              </Link>
-            ))}
-            <Link className={saleActive ? 'active' : ''} aria-current={saleActive ? 'page' : undefined} href="/shop?sale=true">تخفیف‌ها</Link>
+            <Link aria-current={home ? 'page' : undefined} href="/">صفحه اصلی</Link>
+            <details className="street-collections" ref={collections}
+              onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+              onKeyDown={event => {
+                if (event.key !== 'Escape' || !event.currentTarget.open) return;
+                event.currentTarget.open = false;
+                event.currentTarget.querySelector('summary')?.focus();
+              }}>
+              <summary data-active={product || (shop && !newest && !featured)}>
+                زیورآلات <ChevronDown size={16} aria-hidden="true" />
+              </summary>
+              <div className="street-collections-list" onClick={event => {
+                if (event.target instanceof Element && event.target.closest('a') && collections.current) collections.current.open = false;
+              }}>
+                <Link href="/shop">همهٔ زیورآلات</Link>
+                <CategoryMenuLinks categories={categories} close={() => { if (collections.current) collections.current.open = false; }} />
+                <Link href="/shop?sale=true">تخفیف‌ها</Link>
+                <Link href="/wishlist">علاقه‌مندی‌ها</Link>
+              </div>
+            </details>
+            <Link aria-current={newest ? 'page' : undefined} href="/shop?sort=newest">جدیدترین‌ها</Link>
+            <Link aria-current={featured ? 'page' : undefined} href="/shop?featured=true">منتخب‌ها</Link>
+            <Link aria-current={pathname === '/guide' ? 'page' : undefined} href="/guide">راهنمای خرید</Link>
           </nav>
+          <form className="street-inline-search" action="/shop" role="search" aria-label="جستجو در گالری" onSubmit={event => {
+            event.preventDefault();
+            shopSearch(String(new FormData(event.currentTarget).get('q') || ''));
+          }}>
+            <input key={searchTerm} type="search" name="q" defaultValue={searchTerm} maxLength={100}
+              aria-label="جستجو در گالری" placeholder="جستجو در گالری زرین…" />
+            <button type="submit" aria-label="اجرای جستجو"><Search size={22} strokeWidth={1.5} /></button>
+          </form>
           <div className="street-header-start">
             <button ref={menuTrigger} className="street-round-action"
               aria-haspopup="dialog" aria-expanded={menu} aria-controls="street-menu-dialog"
@@ -276,16 +322,15 @@ export function Header({ store, categories }: { store: Store; categories: Catego
             </button>
           </div>
           <div className="street-header-actions">
-            <Link href="/wishlist" aria-label="علاقه‌مندی‌ها"><Heart size={20} /></Link>
-            <Link href={user?.role === 'admin' ? '/admin' : '/account'} aria-label="حساب کاربری"><UserRound size={20} /></Link>
+            <Link className="street-account-link" href={user?.role === 'admin' ? '/admin' : '/account'} aria-label="حساب کاربری"><UserRound size={29} strokeWidth={1.55} /></Link>
             <Link className="street-cart-link" href="/cart" aria-label={`سبد خرید، ${money(count)} قطعه`}>
-              <ShoppingBag size={20} />
-              {count > 0 && <span aria-hidden="true">{money(count)}</span>}
+              <ShoppingBag size={31} strokeWidth={1.55} />
+              <span aria-hidden="true">{money(count)}</span>
             </Link>
           </div>
         </div>
       </header>
-      <nav className="street-mobile-nav" aria-label="ناوبری موبایل">
+      {!home && !product && <nav className="street-mobile-nav" aria-label="ناوبری موبایل">
         <Link
           className={pathname === '/' ? 'active' : ''}
           aria-current={pathname === '/' ? 'page' : undefined}
@@ -334,8 +379,8 @@ export function Header({ store, categories }: { store: Store; categories: Catego
           <UserRound size={21} />
           {user?.role === 'admin' ? 'مدیریت' : 'حساب'}
         </Link>
-      </nav>
-      {pathname !== '/support' && (
+      </nav>}
+      {!home && !product && pathname !== '/support' && (
         <Link className="street-support-link" href="/support">
           <Headset size={21} aria-hidden="true" />
           پشتیبانی
@@ -376,6 +421,9 @@ export function Header({ store, categories }: { store: Store; categories: Catego
               <CategoryMenuLinks categories={categories} close={() => setMenu(false)} />
             </div>
             <div className="street-menu-utility">
+              <Link href="/shop?sort=newest" onClick={() => setMenu(false)}>جدیدترین‌ها</Link>
+              <Link href="/shop?featured=true" onClick={() => setMenu(false)}>منتخب‌ها</Link>
+              <Link href="/wishlist" onClick={() => setMenu(false)}>علاقه‌مندی‌ها</Link>
               <Link href="/install" onClick={() => setMenu(false)}>
                 نصب برنامه
               </Link>
@@ -437,9 +485,8 @@ export function Header({ store, categories }: { store: Store; categories: Catego
               role="search"
               onSubmit={(e) => {
                 e.preventDefault();
-                const value = query.trim();
                 setSearch(false);
-                router.push(value ? '/shop?q=' + encodeURIComponent(value) : '/shop');
+                shopSearch(query);
               }}
             >
               <Search className="street-search-input-icon" size={22} />
