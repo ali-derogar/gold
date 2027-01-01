@@ -59,7 +59,6 @@ def public_category_tree():
 def storefront_product(product):
     value = public(product)
     value.pop("studio_slot", None)
-    value.pop("studio_model_url", None)
     value.pop("show_in_studio", None)
     return value
 

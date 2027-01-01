@@ -21,8 +21,10 @@ from .database import client, db, now, public
 from .media import (
     delete_uploaded_image,
     purge_deleted_images,
+    queue_unused_models,
     queue_unused_images,
     validate_uploaded_images,
+    validate_uploaded_models,
 )
 from .schemas import (
     BulkProductChanges,
@@ -40,6 +42,7 @@ from .security import admin_user
 router = APIRouter()
 RESERVED_ORDER_STATUSES = ["pending", "starting", "verifying"]
 PRODUCT_IMAGE_ERROR = "تصویر عمومی محصول در کتابخانه رسانه پیدا نشد"
+PRODUCT_MODEL_ERROR = "مدل عمومی GLB در کتابخانه رسانه پیدا نشد"
 CATEGORY_IMAGE_ERROR = "تصویر عمومی دسته‌بندی در کتابخانه رسانه پیدا نشد"
 BULK_CONFLICT = "اطلاعات یکی از محصولات تغییر کرده است. آخرین اطلاعات را دریافت کنید و دوباره تلاش کنید."
 
@@ -147,9 +150,11 @@ def reserved_quantities(product_id: str, item_field: str, item_ids: Collection[s
 
 @router.post("/api/admin/products", status_code=201)
 def create_product(data: ProductInput, user=Depends(admin_user)):
+    model_url = data.studio_model_url or ""
     p = {
         "id": str(uuid4()),
-        **data.model_dump(exclude={"revision"}),
+        **data.model_dump(exclude={"revision", "studio_model_url"}),
+        "studio_model_url": model_url,
         **product_price_fields([variant.model_dump() for variant in data.variants]),
         "catalog_kind": "jewelry",
         "revision": 0,
@@ -160,6 +165,7 @@ def create_product(data: ProductInput, user=Depends(admin_user)):
         if not _category_branch_active(data.category_id, _category_rows(session=session)):
             raise HTTPException(422, "دسته‌بندی فعال پیدا نشد")
         validate_uploaded_images(data.images, PRODUCT_IMAGE_ERROR, session=session)
+        validate_uploaded_models([model_url], PRODUCT_MODEL_ERROR, session=session)
         db.products.insert_one(p, session=session)
         return public(p)
 
@@ -231,7 +237,7 @@ def delete_bulk_products(data: BulkProductSelection, background: BackgroundTasks
 
     def commit(session):
         products = list(db.products.find(
-            {"id": ids}, {"id": 1, "name": 1, "revision": 1, "images": 1}, session=session,
+            {"id": ids}, {"id": 1, "name": 1, "revision": 1, "images": 1, "studio_model_url": 1}, session=session,
         ))
         if not products:
             return 0, []
@@ -247,7 +253,8 @@ def delete_bulk_products(data: BulkProductSelection, background: BackgroundTasks
             raise HTTPException(409, f'«{name}» در یک سفارش در انتظار پرداخت است. پس از تعیین تکلیف سفارش دوباره تلاش کنید.')
         db.products.delete_many({"id": ids}, session=session)
         images = {image for row in products for image in (row.get("images") or [])}
-        media_ids = queue_unused_images(images, session=session)
+        models = {row.get("studio_model_url") for row in products if row.get("studio_model_url")}
+        media_ids = queue_unused_images(images, session=session) + queue_unused_models(models, session=session)
         return len(products), media_ids
 
     with client.start_session() as session:
@@ -258,7 +265,7 @@ def delete_bulk_products(data: BulkProductSelection, background: BackgroundTasks
 
 
 @router.put("/api/admin/products/{pid}")
-def update_product(pid: str, data: ProductInput, user=Depends(admin_user)):
+def update_product(pid: str, data: ProductInput, background: BackgroundTasks, user=Depends(admin_user)):
     current = db.products.find_one({"id": pid})
     if not current:
         raise HTTPException(404, "محصول یافت نشد")
@@ -270,6 +277,11 @@ def update_product(pid: str, data: ProductInput, user=Depends(admin_user)):
     incoming_images = set(data.images)
     added_images = incoming_images - current_images
     removed_images = sorted(current_images - incoming_images)
+    current_model_url = current.get("studio_model_url") or ""
+    model_url = data.studio_model_url if "studio_model_url" in data.model_fields_set else current_model_url
+    model_url = model_url or ""
+    model_changed = model_url != current_model_url
+    removed_models = [current_model_url] if model_changed and current_model_url else []
     moved = data.category_id != current.get("category_id")
     variants = [variant.model_dump() for variant in data.variants]
     incoming = {variant["id"]: variant for variant in variants}
@@ -285,7 +297,8 @@ def update_product(pid: str, data: ProductInput, user=Depends(admin_user)):
         if any(reserved.values()):
             raise HTTPException(409, "گزینه‌ای که سفارش در انتظار پرداخت دارد را حذف یا تغییر مشخصات ندهید؛ گزینهٔ تازه بسازید")
     changes = {
-        **data.model_dump(exclude={"revision"}),
+        **data.model_dump(exclude={"revision", "studio_model_url"}),
+        "studio_model_url": model_url,
         **product_price_fields(variants),
         "catalog_kind": "jewelry",
         "updated_at": now(),
@@ -294,17 +307,21 @@ def update_product(pid: str, data: ProductInput, user=Depends(admin_user)):
         if moved and not _category_branch_active(data.category_id, _category_rows(session=session)):
             raise HTTPException(422, "برای انتقال محصول، یک دسته‌بندی فعال انتخاب کنید")
         validate_uploaded_images(added_images, PRODUCT_IMAGE_ERROR, session=session)
-        return db.products.update_one(
+        if model_changed and model_url:
+            validate_uploaded_models([model_url], PRODUCT_MODEL_ERROR, session=session)
+        result = db.products.update_one(
             {"id": pid, "revision": data.revision},
             {"$set": changes, "$inc": {"revision": 1}},
             session=session,
         )
+        media_ids = queue_unused_models(removed_models, session=session) if result.modified_count else []
+        return result, media_ids
 
     try:
-        if moved or added_images:
-            result = category_transaction(commit)
+        if moved or added_images or model_changed:
+            result, media_ids = category_transaction(commit)
         else:
-            result = commit()
+            result, media_ids = commit()
     except DuplicateKeyError:
         raise HTTPException(409, "کد کالا یا نشانی محصول تکراری است") from None
     if not result.modified_count:
@@ -312,6 +329,8 @@ def update_product(pid: str, data: ProductInput, user=Depends(admin_user)):
             409, "قیمت یا موجودی محصول هم‌زمان تغییر کرده؛ صفحه را دوباره باز کنید"
         )
     remove_product_image_everywhere(removed_images)
+    if media_ids:
+        background.add_task(purge_deleted_images, media_ids)
     return public(db.products.find_one({"id": pid}))
 
 

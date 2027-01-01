@@ -128,6 +128,7 @@ class ProductInput(BaseModel):
     sku: str = Field(min_length=1, max_length=80)
     category_id: str = Field(min_length=1, max_length=80)
     images: list[str] = Field(default_factory=list, max_length=12)
+    studio_model_url: str | None = None
     description: str = Field(default='', max_length=20000)
     size_guide: str = Field(default='', max_length=5000)
     variants: list[Variant] = Field(min_length=1, max_length=200)
@@ -140,6 +141,13 @@ class ProductInput(BaseModel):
         if any(not _PRODUCT_IMAGE_RE.fullmatch(x) for x in v):
             raise ValueError('از کتابخانه رسانه تصویر انتخاب کنید')
         return v
+
+    @field_validator('studio_model_url')
+    @classmethod
+    def safe_studio_model_url(cls, value):
+        if value and not _PRODUCT_MODEL_RE.fullmatch(value):
+            raise ValueError('مدل سه‌بعدی را از کتابخانه رسانه انتخاب کنید')
+        return value
 
     @model_validator(mode='after')
     def valid_variants(self):

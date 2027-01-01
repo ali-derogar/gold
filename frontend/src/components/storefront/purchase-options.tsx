@@ -3,7 +3,7 @@
 import { useStore } from '@/components/providers';
 import { Price } from '@/components/ui';
 import { MAX_CART_LINES, MAX_UNIT_QUANTITY } from '@/lib/cart';
-import { grams, money, type Product } from '@/lib/types';
+import { grams, money, type Product, type Variant } from '@/lib/types';
 import { ArrowUpLeft, ChevronDown, Feather, Gem, Minus, Plus, Ruler, ShoppingBag } from 'lucide-react';
 import Link from 'next/link';
 import { useId, useState, type ReactNode } from 'react';
@@ -18,13 +18,18 @@ function ProductShowcase({ heading, gallery, specs, children }: Showcase & { spe
   </div>;
 }
 
-export function PurchaseOptions({ product, showcase }: { product: Product; showcase?: Showcase }) {
+export function PurchaseOptions({ product, showcase, selectedVariantId, onVariantChange }: {
+  product: Product;
+  showcase?: Showcase;
+  selectedVariantId?: string;
+  onVariantChange?: (variant: Variant) => void;
+}) {
   const { add, authReady, cart, cartReady } = useStore();
   const group = useId();
   const [choiceId, setChoiceId] = useState('');
   const [requested, setRequested] = useState(1);
   const options = [...product.variants].sort((a, b) => a.size.localeCompare(b.size, 'fa', { numeric: true }) || a.weight_mg - b.weight_mg || a.karat - b.karat);
-  const selected = options.find(option => option.id === choiceId) || options.find(option => option.stock > 0) || options[0];
+  const selected = options.find(option => option.id === (selectedVariantId ?? choiceId)) || options.find(option => option.stock > 0) || options[0];
   if (!selected) {
     const unavailable = <p className="stock-note">گزینه‌ای برای فروش ثبت نشده است.</p>;
     return showcase ? <ProductShowcase {...showcase}>{unavailable}</ProductShowcase> : unavailable;
@@ -57,11 +62,22 @@ export function PurchaseOptions({ product, showcase }: { product: Product; showc
     </div>
   </div>;
   const select = (id: string) => { setChoiceId(id); setRequested(1); };
+  const selectVariant = (id: string) => {
+    const option = options.find(candidate => candidate.id === id);
+    if (!option) return;
+    select(id);
+    onVariantChange?.(option);
+  };
   const addSelection = () => { add(product, selected, quantity); setRequested(1); };
 
   if (showcase) {
-    const showVariant = hasSize || options.length > 1;
-    const distinctSizes = hasSize && new Set(options.map(option => option.size)).size === options.length;
+    const sizes = [...new Set(options.map(option => option.size).filter(Boolean))];
+    const sizedVariants = hasSize ? options.filter(option => option.size === selected.size) : options;
+    const hasSizeChoices = sizes.length > 1;
+    const hasWeightChoices = sizedVariants.length > 1;
+    const showVariant = hasSizeChoices || hasWeightChoices;
+    const sizeLabel = (value: string) => value.replace(/^سایز\s+/u, '').replace(/[0-9]/g, digit => money(Number(digit)));
+    const variantLabel = (option: Variant) => `${grams(option.weight_mg)} گرم · عیار ${money(option.karat)}${option.stock <= 0 ? ' · ناموجود' : ''}`;
     return <ProductShowcase {...showcase} specs={
       <ul className="zarrin-product-specs" aria-live="polite">
         <li><Feather size={28} strokeWidth={1.45} aria-hidden="true" />وزن {grams(selected.weight_mg)} گرم</li>
@@ -74,19 +90,32 @@ export function PurchaseOptions({ product, showcase }: { product: Product; showc
             {quantity > 1 && <span className="zarrin-total-label">جمع {money(quantity)} قطعه</span>}
             <Price value={selected.price * quantity} compare={selected.compare_price * quantity} />
           </div>
-          {showVariant && <div className="zarrin-order-option">
-            <label htmlFor={`${group}-variant`}>{hasSize ? 'سایز' : 'گزینه'}</label>
-            <div className="zarrin-select">
-              <select id={`${group}-variant`} value={selected.id} onChange={event => select(event.target.value)}>
-                {options.map(option => {
-                  const size = option.size.replace(/^سایز\s+/u, '').replace(/[0-9]/g, digit => money(Number(digit)));
-                  const specs = distinctSizes ? '' : `${grams(option.weight_mg)} گرم، عیار ${money(option.karat)}`;
-                  const label = [size || (hasSize ? 'بدون سایز' : ''), specs, option.stock <= 0 ? 'ناموجود' : ''].filter(Boolean).join(' · ');
-                  return <option key={option.id} value={option.id}>{label}</option>;
-                })}
-              </select>
-              <ChevronDown size={18} aria-hidden="true" />
-            </div>
+          {showVariant && <div className="zarrin-variant-controls">
+            {hasSizeChoices && <div className="zarrin-order-option">
+              <label htmlFor={`${group}-size`}>سایز</label>
+              <div className="zarrin-select">
+                <select id={`${group}-size`} value={selected.size} onChange={event => {
+                  const candidates = options.filter(option => option.size === event.target.value);
+                  const next = candidates.find(option => option.stock > 0) || candidates[0];
+                  if (next) selectVariant(next.id);
+                }}>
+                  {sizes.map(size => {
+                    const unavailable = options.filter(option => option.size === size).every(option => option.stock <= 0);
+                    return <option key={size} value={size}>{sizeLabel(size)}{unavailable ? ' · ناموجود' : ''}</option>;
+                  })}
+                </select>
+                <ChevronDown size={18} aria-hidden="true" />
+              </div>
+            </div>}
+            {hasWeightChoices && <div className="zarrin-order-option">
+              <label htmlFor={`${group}-variant`}>{hasSize ? 'وزن و عیار' : 'انتخاب وزن و عیار'}</label>
+              <div className="zarrin-select">
+                <select id={`${group}-variant`} value={selected.id} onChange={event => selectVariant(event.target.value)}>
+                  {sizedVariants.map(option => <option key={option.id} value={option.id}>{variantLabel(option)}</option>)}
+                </select>
+                <ChevronDown size={18} aria-hidden="true" />
+              </div>
+            </div>}
           </div>}
         </div>
         <button type="button" className="btn zarrin-gold-button zarrin-order-add" disabled={!canBuy} onClick={addSelection}>

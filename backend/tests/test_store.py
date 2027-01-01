@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+from struct import pack
 from threading import Barrier, local
 from uuid import uuid4
 from xml.etree import ElementTree
@@ -1278,6 +1279,68 @@ def test_product_gallery_accepts_only_public_images_from_the_media_library(web):
     Image.new('RGB', (8, 8), 'green').save(image, 'PNG')
     uploaded = web.post('/api/admin/media', files={'file': ('photo.png', image.getvalue(), 'image/png')}).json()
     assert web.put(path, json={**stored, 'images': [uploaded['url']]}).status_code == 200
+
+
+def test_product_glb_round_trip_preserves_legacy_edits_and_cleans_only_unused_models(web):
+    admin(web)
+    gltf = {
+        'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}],
+        'nodes': [{'mesh': 0}], 'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
+        'buffers': [{'byteLength': 36}], 'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': 36}],
+        'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3',
+                       'min': [-1, 0, 0], 'max': [1, 1, 0]}],
+    }
+    json_chunk = json.dumps(gltf, separators=(',', ':')).encode()
+    json_chunk += b' ' * (-len(json_chunk) % 4)
+    binary_chunk = pack('<9f', -1, 0, 0, 1, 0, 0, 0, 1, 0)
+    model_bytes = (
+        b'glTF' + pack('<II', 2, 12 + 8 + len(json_chunk) + 8 + len(binary_chunk))
+        + pack('<II', len(json_chunk), 0x4E4F534A) + json_chunk
+        + pack('<II', len(binary_chunk), 0x004E4942) + binary_chunk
+    )
+    model_response = web.post('/api/admin/media', files={'file': ('ring.glb', model_bytes, 'model/gltf-binary')})
+    assert model_response.status_code == 201, model_response.text
+    model = model_response.json()
+    assert model['type'] == 'model/gltf-binary' and model['public'] is True
+
+    private = web.post('/api/admin/media', files={'file': ('private.pdf', b'%PDF-1.4\nModel', 'application/pdf')}).json()
+    body = {
+        'name': 'انگشتر استودیو', 'slug': 'studio-ring', 'sku': 'STUDIO-RING',
+        'category_id': 'test-category', 'images': [], 'description': '', 'size_guide': '',
+        'variants': [{'id': 'ring-18', 'size': '54', 'weight_mg': 2400, 'karat': 18,
+                      'price': 25000000, 'compare_price': 0, 'stock': 2}],
+        'active': True, 'featured': False,
+    }
+    assert web.post('/api/admin/products', json={**body, 'studio_model_url': 'https://example.com/ring.glb'}).status_code == 422
+    assert web.post('/api/admin/products', json={**body, 'studio_model_url': private['url']}).status_code == 422
+
+    created = web.post('/api/admin/products', json={**body, 'studio_model_url': model['url']})
+    assert created.status_code == 201, created.text
+    first = created.json()
+    assert first['studio_model_url'] == model['url']
+    assert web.get('/api/products/studio-ring').json()['studio_model_url'] == model['url']
+
+    second_body = {**body, 'name': 'انگشتر مشترک', 'slug': 'studio-ring-shared', 'sku': 'STUDIO-RING-2',
+                   'studio_model_url': model['url']}
+    second_response = web.post('/api/admin/products', json=second_body)
+    assert second_response.status_code == 201, second_response.text
+    second = second_response.json()
+
+    legacy_edit = {key: value for key, value in first.items() if key != 'studio_model_url'}
+    preserved = web.put(f"/api/admin/products/{first['id']}", json=legacy_edit)
+    assert preserved.status_code == 200, preserved.text
+    assert preserved.json()['studio_model_url'] == model['url']
+
+    cleared_first = web.put(f"/api/admin/products/{first['id']}", json={**preserved.json(), 'studio_model_url': ''})
+    assert cleared_first.status_code == 200, cleared_first.text
+    assert cleared_first.json()['studio_model_url'] == ''
+    assert web.get(model['url']).status_code == 200
+
+    deleted_second = web.post('/api/admin/products/bulk/delete', json={
+        'products': [{'id': second['id'], 'revision': second['revision']}],
+    })
+    assert deleted_second.status_code == 200, deleted_second.text
+    assert web.get(model['url']).status_code == 404
 
 
 def test_public_site_content_rejects_private_and_missing_media(web):

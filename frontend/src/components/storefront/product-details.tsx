@@ -1,28 +1,33 @@
 'use client';
 import { useStore } from '@/components/providers';
 import { ProductReviews } from '@/components/reviews';
-import { Breadcrumb } from '@/components/ui';
-import type { Category, Product } from '@/lib/types';
-import { categoryLabel, money } from '@/lib/types';
-import { ArrowLeft, ChevronLeft, ChevronRight, Heart, ShieldCheck, Truck, X, ZoomIn } from 'lucide-react';
+import { Breadcrumb, Price } from '@/components/ui';
+import type { Category, Product, Variant } from '@/lib/types';
+import { categoryLabel, grams, money } from '@/lib/types';
+import { ArrowLeft, Box as BoxIcon, ChevronDown, ChevronLeft, ChevronRight, Heart, ShieldCheck, Truck, X, ZoomIn } from 'lucide-react';
 import Link from 'next/link';
 import { useId, useState } from 'react';
 import { MediaImage } from './media-image';
 import { ProductCard } from './product-card';
 import { PurchaseOptions } from './purchase-options';
 import { GalleryDialog } from './gallery-dialog';
+import { ProductModelDialog } from './product-model-dialog';
 
 export function ProductDetails({ p, categories, related, storeName = 'گالری زرین' }: { p: Product; categories: Category[]; related: Product[]; storeName?: string }) {
   const zoomTitle = useId();
   const [imageIndex, setImage] = useState(0);
   const [zoom, setZoom] = useState(false);
+  const [studio, setStudio] = useState(false);
+  const orderedVariants = [...p.variants].sort((a, b) => a.size.localeCompare(b.size, 'fa', { numeric: true }) || a.weight_mg - b.weight_mg || a.karat - b.karat);
+  const [selectedVariantId, setSelectedVariantId] = useState('');
+  const selectedVariant = orderedVariants.find(variant => variant.id === selectedVariantId) || orderedVariants.find(variant => variant.stock > 0) || orderedVariants[0];
   const { wishlist, wishlistLoading, toggleWish } = useStore();
   const image = p.images[imageIndex] || p.images[0] || '/placeholder.svg';
   const activeImageIndex = p.images[imageIndex] ? imageIndex : 0;
   const relatedProducts = related.filter(product => product.id !== p.id).slice(0, 4);
   const goImage = (step: number) => setImage((activeImageIndex + step + p.images.length) % p.images.length);
   return <main className="product-page zarrin-product-page">
-    <PurchaseOptions key={p.id} product={p} showcase={{
+    <PurchaseOptions key={p.id} product={p} selectedVariantId={selectedVariant?.id} onVariantChange={(variant: Variant) => setSelectedVariantId(variant.id)} showcase={{
       heading: <>
         <span className="zarrin-signature">{storeName}</span>
         <h1>{p.name}</h1>
@@ -46,10 +51,39 @@ export function ProductDetails({ p, categories, related, storeName = 'گالری
       <section className="product-info zarrin-product-description" aria-label="جزئیات محصول">
         <Link className="text-link" href={'/shop?category=' + encodeURIComponent(p.category_id)}>{categoryLabel(categories, p.category_id) || 'زیورآلات'} <ArrowLeft size={16} /></Link>
         <span className="sku">کد محصول: {p.sku}</span>
-        <p className="product-description">{p.description}</p>
+        {p.studio_model_url && <button type="button" className="btn outline product-studio-trigger" aria-haspopup="dialog" onClick={() => setStudio(true)}><BoxIcon size={17} />مشاهدهٔ سه‌بعدی در استودیو</button>}
         <div className="product-perks"><span><Truck size={18} />ارسال به سراسر ایران</span><span><ShieldCheck size={18} />پرداخت امن</span></div>
-        <details className="product-accordion"><summary>مشخصات و نگهداری <span>＋</span></summary><p>وزن درج‌شده مربوط به همین ترکیب انتخابی است. برای نگهداری بهتر، از تماس زیورآلات با مواد شوینده و عطر جلوگیری کنید. رنگ تصویر ممکن است با توجه به نمایشگر کمی متفاوت باشد.</p></details>
-        <details className="product-accordion"><summary>ارسال و پیگیری سفارش <span>＋</span></summary><p>هزینهٔ ارسال در سبد محاسبه می‌شود. پس از ارسال، کد مرسوله در جزئیات سفارش نمایش داده می‌شود.</p><Link className="text-link" href="/policies">مطالعهٔ قوانین <ArrowLeft size={15} /></Link></details>
+        <p className="zarrin-shipping-note">هزینهٔ ارسال در سبد محاسبه می‌شود. پس از ارسال، کد مرسوله در جزئیات سفارش نمایش داده می‌شود.</p>
+        <div className="zarrin-product-accordions">
+          <details className="product-accordion">
+            <summary><span>اطلاعات کالا</span><ChevronDown size={18} aria-hidden="true" /></summary>
+            <dl className="zarrin-detail-list">
+              <div><dt>دسته‌بندی</dt><dd>{categoryLabel(categories, p.category_id) || 'زیورآلات'}</dd></div>
+              <div><dt>کد محصول</dt><dd>{p.sku}</dd></div>
+              {selectedVariant && <>
+                {selectedVariant.size && <div><dt>سایز انتخابی</dt><dd>{selectedVariant.size}</dd></div>}
+                <div><dt>وزن</dt><dd>{grams(selectedVariant.weight_mg)} گرم</dd></div>
+                <div><dt>عیار</dt><dd>{money(selectedVariant.karat)}</dd></div>
+              </>}
+            </dl>
+          </details>
+          <details className="product-accordion">
+            <summary><span>جزئیات قیمت</span><ChevronDown size={18} aria-hidden="true" /></summary>
+            {selectedVariant ? <div className="zarrin-price-details">
+              <span>قیمت گزینهٔ انتخاب‌شده</span>
+              <Price value={selectedVariant.price} compare={selectedVariant.compare_price} />
+            </div> : <p>قیمتی برای این محصول ثبت نشده است.</p>}
+          </details>
+          <details className="product-accordion">
+            <summary><span>توضیحات محصول</span><ChevronDown size={18} aria-hidden="true" /></summary>
+            <p className="product-description">{p.description || 'توضیحات تکمیلی برای این محصول ثبت نشده است.'}</p>
+          </details>
+          <details className="product-accordion">
+            <summary><span>شرایط نگهداری</span><ChevronDown size={18} aria-hidden="true" /></summary>
+            <p>برای نگهداری بهتر، از تماس زیورآلات با مواد شوینده و عطر جلوگیری کنید. رنگ تصویر ممکن است با توجه به نمایشگر کمی متفاوت باشد.</p>
+            <Link className="text-link" href="/policies">مطالعهٔ قوانین <ArrowLeft size={15} /></Link>
+          </details>
+        </div>
       </section>
       <ProductReviews productId={p.id} />
       {relatedProducts.length > 0 && <section className="related"><h2 className="zarrin-lined-heading">محصولات مشابه</h2><div className="products-grid">{relatedProducts.map(product => <ProductCard p={product} categories={categories} key={product.id} />)}</div></section>}
@@ -65,5 +99,6 @@ export function ProductDetails({ p, categories, related, storeName = 'گالری
         </div>}
       </div>
     </GalleryDialog>}
+    {studio && p.studio_model_url && <ProductModelDialog name={p.name} src={p.studio_model_url} close={() => setStudio(false)} />}
   </main>;
 }
